@@ -2,7 +2,9 @@
 
 ## Current state
 
-The v1 interface is implemented and launches on the live Wayland session.
+The backend and core interactions are in good shape. The interface is a
+functional but **visually unfinished first pass** — large parts of the design
+still need work. This document is a snapshot, not a declaration of done.
 
 - `Main.qml` owns the window, title bar, tab strip, page stack, global
   shortcuts, toast, and dialog layer.
@@ -42,7 +44,25 @@ The app was launched without a virtual/hidden Qt platform and produced no QML
 errors. Visual checks were provided by the user. Qt is assumed to be present
 (Wayland/Quickshell desktop); it is linked dynamically.
 
-## Still open / deferred
+## Visual design work still needed
+
+The list/icons views, sidebar, toolbar, dialogs, and viewer are functional but
+have only been polished in spots. Do not treat the current appearance as final:
+
+- Overall visual pass: spacing, density, hierarchy, and alignment across all
+  screens. The user has repeatedly corrected these (font weights and sizes,
+  device-row geometry, outline icons, square corners, menu sizing, dialog
+  chrome) and more refinements are expected.
+- The icons view, image viewer, archive page, tab strip, breadcrumbs, status
+  bar, context menus, and dialogs each need a proper design review. Only the
+  browser list and sidebar device rows have been looked at closely so far.
+- Narrow-window layout (~760 px) has not been checked.
+- Loading, waiting-for-drive, empty, and error states are implemented but not
+  visually reviewed.
+- Window chrome for stacking desktops (title bar, controls, resize handles)
+  needs a real design pass; only tiling-WM behavior has been observed.
+
+## Functional gaps still open
 
 - Viewer tabs keep the path of the image that opened them; after
   next/previous the tab title may lag. `TabsModel::sync_active` could fix it.
@@ -54,6 +74,8 @@ errors. Visual checks were provided by the user. Qt is assumed to be present
   a reduced-motion setting.
 - Git is initialized at the workspace root; work is committed in small commits
   that will be squashed before the first release.
+- The user considers the backend stable but the frontend far from finished.
+  Prioritize design/visual work next, not more backend features.
 
 ## Commits
 
