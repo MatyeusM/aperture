@@ -10,7 +10,6 @@ RowLayout {
     property bool compact: root.width < 760
     property bool filterExpanded: !root.compact
     signal requestShortcuts()
-    signal requestNewFolder()
     signal requestProperties()
 
     height: 46
@@ -121,12 +120,6 @@ RowLayout {
     }
 
     IconButton {
-        iconName: "folder-plus"
-        label: qsTr("New folder")
-        onClicked: root.requestNewFolder()
-    }
-
-    IconButton {
         iconName: "dots-vertical"
         label: qsTr("More")
         onClicked: moreMenu.popup()
@@ -173,7 +166,6 @@ RowLayout {
             MenuItem { text: "128 px"; checkable: true; checked: root.controller && root.controller.iconSize === 128; onTriggered: root.controller.chooseIconSize(128) }
         }
         MenuSeparator {}
-        MenuItem { text: qsTr("Toggle sidebar"); onTriggered: root.controller.toggleSidebar() }
         MenuItem { text: qsTr("Keyboard shortcuts"); onTriggered: root.requestShortcuts() }
     }
 }

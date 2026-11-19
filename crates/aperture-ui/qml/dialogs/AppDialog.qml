@@ -13,6 +13,20 @@ Dialog {
     palette.highlight: Theme.accent
     palette.highlightedText: Theme.accentText
 
+    // Keep dialogs centered in the window. Qt Quick Controls overlays do not
+    // honor anchors.centerIn, so position explicitly once the parent is known.
+    onParentChanged: reposition()
+    Component.onCompleted: reposition()
+
+    function reposition() {
+        if (!parent)
+            return;
+        x = Math.max(0, (parent.width - width) / 2);
+        y = Math.max(0, (parent.height - height) / 2);
+    }
+    onWidthChanged: reposition()
+    onHeightChanged: reposition()
+
     background: Rectangle {
         color: Theme.surfaceRaised
         border.width: 1

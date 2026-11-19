@@ -52,7 +52,6 @@ Item {
             id: toolbar
             Layout.fillWidth: true
             controller: root.controller
-            onRequestNewFolder: root.requestNewFolder()
             onRequestProperties: root.requestProperties()
             onRequestShortcuts: root.requestShortcuts()
         }
