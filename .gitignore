@@ -5,6 +5,10 @@
 /target/
 **/*.rs.bk
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Editor / OS noise
 .idea/
 .vscode/
