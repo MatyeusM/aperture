@@ -22,21 +22,25 @@ The v1 interface is implemented and launches on the live Wayland session.
 - Sidebar: Places (Home, XDG folders including Projects, usage-ordered) and
   mounted Devices (boot mounts skipped). Device rows show a capacity bar with
   the total size label.
-- All icons are the curated `@mdi/js`-derived SVGs in `assets/icons/mdi`,
-  tinted with `ColorOverlay`. All text uses the bundled Rajdhani weights.
-  There are no rounded corners anywhere.
+- Icons are generated from `@mdi/js`: `scripts/fetch-assets.py` caches all
+  7,447 glyphs in the git-ignored `assets/icons/mdi-all/` and emits only the
+  166 names referenced by Rust/QML source into `assets/icons/mdi/`, which the
+  build embeds. They are tinted with `ColorOverlay`. All text uses the bundled
+  Rajdhani weights (14 px medium minimum, 16 px base). No rounded corners.
 
 Verified:
 
 ```sh
 cargo check-all
 cargo lint
-cargo test-all   # 69 tests
+cargo test-all   # 71 tests
+cargo build --release -p aperture-ui   # 7.6 MB binary (Qt linked dynamically)
 cargo run -p aperture-ui
 ```
 
 The app was launched without a virtual/hidden Qt platform and produced no QML
-errors. Visual checks were provided by the user.
+errors. Visual checks were provided by the user. Qt is assumed to be present
+(Wayland/Quickshell desktop); it is linked dynamically.
 
 ## Still open / deferred
 
@@ -48,4 +52,13 @@ errors. Visual checks were provided by the user.
   handles for stacking desktops are not implemented.
 - `ThemeBridge.animations` is still hard-coded to true; it does not yet follow
   a reduced-motion setting.
-- No git repository exists at the workspace root.
+- Git is initialized at the workspace root; work is committed in small commits
+  that will be squashed before the first release.
+
+## Commits
+
+- `98675e5` — initial v1 interface and archive/image support
+- `216d9e8` — generate (do not track) MDI SVGs
+- `704088c` — tree-shake generated icons from source usage
+- `b22efad` — trim the icon safety net to source detection
+- `9ba8a0d` — ignore Python bytecode
