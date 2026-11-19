@@ -1,0 +1,692 @@
+//! Archive detection, listing, and safe extraction.
+//!
+//! ZIP, TAR (plain, gzip, xz, bzip2, zstd), and 7z are handled natively. RAR
+//! uses `7z` when installed and falls back to `unrar`; a missing tool produces
+//! [`ArchiveError::MissingTool`] so the UI can explain what to install.
+
+mod external;
+mod path;
+mod sevenz;
+mod tar;
+mod zip;
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use serde::Serialize;
+
+pub use path::{safe_join, safe_relative_path, sanitize_display_name};
+
+use crate::error::ArchiveError;
+
+/// A supported archive container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArchiveFormat {
+    Zip,
+    Tar,
+    TarGz,
+    TarXz,
+    TarBz2,
+    TarZst,
+    SevenZ,
+    Rar,
+}
+
+impl ArchiveFormat {
+    /// Detect by file name. Longest suffixes win: `.tar.gz` before `.gz`.
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+
+        for (suffix, format) in [
+            (".tar.gz", Self::TarGz),
+            (".tar.xz", Self::TarXz),
+            (".tar.bz2", Self::TarBz2),
+            (".tar.zst", Self::TarZst),
+            (".tgz", Self::TarGz),
+            (".txz", Self::TarXz),
+            (".tbz2", Self::TarBz2),
+            (".tbz", Self::TarBz2),
+            (".tzst", Self::TarZst),
+        ] {
+            if name.ends_with(suffix) {
+                return Some(format);
+            }
+        }
+
+        match name.rsplit_once('.')?.1 {
+            "zip" => Some(Self::Zip),
+            "tar" => Some(Self::Tar),
+            "7z" => Some(Self::SevenZ),
+            "rar" => Some(Self::Rar),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Zip => "ZIP",
+            Self::Tar => "TAR",
+            Self::TarGz => "TAR.GZ",
+            Self::TarXz => "TAR.XZ",
+            Self::TarBz2 => "TAR.BZ2",
+            Self::TarZst => "TAR.ZST",
+            Self::SevenZ => "7Z",
+            Self::Rar => "RAR",
+        }
+    }
+
+    pub fn is_tar(self) -> bool {
+        matches!(
+            self,
+            Self::Tar | Self::TarGz | Self::TarXz | Self::TarBz2 | Self::TarZst
+        )
+    }
+
+    pub fn is_external(self) -> bool {
+        matches!(self, Self::Rar)
+    }
+}
+
+/// One entry inside an archive, already prepared for display.
+#[derive(Debug, Clone, Serialize)]
+pub struct ArchiveEntry {
+    /// Safe-for-display path using `/` separators.
+    pub path: String,
+    /// Last component of `path`.
+    pub name: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub compressed_size: Option<u64>,
+    pub modified: Option<SystemTime>,
+    pub encrypted: bool,
+    /// False when the original name would escape the extraction root.
+    pub safe: bool,
+    /// Unix permissions, when the container stores them.
+    pub mode: Option<u32>,
+}
+
+impl ArchiveEntry {
+    /// Build an entry from a raw archive name, sanitizing only for display.
+    pub fn from_raw(raw: &str) -> Self {
+        let path = sanitize_display_name(raw);
+        let name = path
+            .rsplit_once('/')
+            .map(|(_, name)| name.to_string())
+            .unwrap_or_else(|| path.clone());
+        Self {
+            path,
+            name,
+            is_dir: false,
+            is_symlink: false,
+            size: 0,
+            compressed_size: None,
+            modified: None,
+            encrypted: false,
+            safe: safe_relative_path(raw).is_ok(),
+            mode: None,
+        }
+    }
+
+    /// Number of path separators, used to indent tree-style listings.
+    pub fn depth(&self) -> u32 {
+        self.path.matches('/').count() as u32
+    }
+}
+
+/// A complete archive listing.
+#[derive(Debug, Clone, Serialize)]
+pub struct ArchiveInfo {
+    pub path: PathBuf,
+    pub format: ArchiveFormat,
+    pub format_label: &'static str,
+    pub entries: Vec<ArchiveEntry>,
+    pub total_size: u64,
+    pub file_count: usize,
+    pub folder_count: usize,
+    pub encrypted: bool,
+    pub unsafe_entries: usize,
+}
+
+impl ArchiveInfo {
+    pub fn new(path: &Path, format: ArchiveFormat, entries: Vec<ArchiveEntry>) -> Self {
+        let mut entries: Vec<ArchiveEntry> = entries
+            .into_iter()
+            .filter(|entry| !(entry.safe && entry.path == "/"))
+            .collect();
+
+        entries.sort_by(|a, b| {
+            natord::compare(&a.path.to_lowercase(), &b.path.to_lowercase())
+                .then_with(|| a.path.cmp(&b.path))
+        });
+
+        let total_size = entries
+            .iter()
+            .filter(|entry| !entry.is_dir)
+            .fold(0u64, |total, entry| total.saturating_add(entry.size));
+        let folder_count = entries.iter().filter(|entry| entry.is_dir).count();
+        let file_count = entries.len() - folder_count;
+        let encrypted = entries.iter().any(|entry| entry.encrypted);
+        let unsafe_entries = entries.iter().filter(|entry| !entry.safe).count();
+
+        Self {
+            path: path.to_path_buf(),
+            format,
+            format_label: format.label(),
+            entries,
+            total_size,
+            file_count,
+            folder_count,
+            encrypted,
+            unsafe_entries,
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if self.folder_count > 0 {
+            parts.push(format!("{} folders", self.folder_count));
+        }
+        parts.push(format!("{} files", self.file_count));
+        if self.encrypted {
+            parts.push("encrypted".into());
+        }
+        parts.join(" · ")
+    }
+
+    /// One folder level inside the archive, as shown by the browser.
+    ///
+    /// Archives often omit explicit folder entries, so missing folders are
+    /// synthesized from the paths of their children. Unsafe entries are never
+    /// included; the UI surfaces them through [`ArchiveInfo::unsafe_entries`].
+    pub fn browse(&self, path: &str) -> ArchiveListing {
+        let current = normalize_archive_path(path);
+        let current_parts = split_archive_path(&current);
+        let mut folders: HashMap<String, ArchiveEntry> = HashMap::new();
+        let mut files: HashMap<String, ArchiveEntry> = HashMap::new();
+
+        for entry in &self.entries {
+            if !entry.safe {
+                continue;
+            }
+            let parts = split_archive_path(&entry.path);
+            if parts.len() <= current_parts.len() {
+                continue;
+            }
+            if parts[..current_parts.len()] != current_parts[..] {
+                continue;
+            }
+
+            let rest = &parts[current_parts.len()..];
+            let child_path = parts[..=current_parts.len()].join("/");
+            let child_name = parts[current_parts.len()].to_string();
+
+            if rest.len() > 1 || entry.is_dir {
+                files.remove(&child_path);
+                let folder = folders.entry(child_path.clone()).or_insert_with(|| {
+                    let mut folder = ArchiveEntry::from_raw(&child_path);
+                    folder.name = child_name;
+                    folder.is_dir = true;
+                    folder
+                });
+                if rest.len() == 1 && entry.is_dir {
+                    folder.modified = entry.modified;
+                    folder.mode = entry.mode;
+                    folder.encrypted = entry.encrypted;
+                    folder.is_symlink = entry.is_symlink;
+                    folder.size = entry.size;
+                    folder.compressed_size = entry.compressed_size;
+                }
+            } else if !folders.contains_key(&child_path) {
+                let mut child = entry.clone();
+                child.name = child_name;
+                child.path = child_path.clone();
+                files.insert(child_path, child);
+            }
+        }
+
+        let mut entries: Vec<ArchiveEntry> =
+            folders.into_values().chain(files.into_values()).collect();
+        entries.sort_by(|a, b| {
+            b.is_dir.cmp(&a.is_dir).then_with(|| {
+                natord::compare(&a.name.to_lowercase(), &b.name.to_lowercase())
+                    .then_with(|| a.name.cmp(&b.name))
+            })
+        });
+
+        let folder_count = entries.iter().filter(|entry| entry.is_dir).count();
+        let file_count = entries.len() - folder_count;
+        let total_size = entries
+            .iter()
+            .filter(|entry| !entry.is_dir)
+            .fold(0u64, |total, entry| total.saturating_add(entry.size));
+        let hidden_count = entries
+            .iter()
+            .filter(|entry| entry.name.starts_with('.'))
+            .count();
+
+        ArchiveListing {
+            path: current,
+            entries,
+            total_size,
+            file_count,
+            folder_count,
+            hidden_count,
+        }
+    }
+
+    pub fn unsafe_entries(&self) -> Vec<&ArchiveEntry> {
+        self.entries.iter().filter(|entry| !entry.safe).collect()
+    }
+}
+
+/// One folder level inside an archive.
+#[derive(Debug, Clone, Serialize)]
+pub struct ArchiveListing {
+    /// Current folder inside the archive; empty at the root.
+    pub path: String,
+    pub entries: Vec<ArchiveEntry>,
+    pub total_size: u64,
+    pub file_count: usize,
+    pub folder_count: usize,
+    pub hidden_count: usize,
+}
+
+impl ArchiveListing {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Parent folder, or `None` at the archive root.
+    pub fn parent(&self) -> Option<String> {
+        if self.path.is_empty() {
+            return None;
+        }
+        Some(
+            self.path
+                .rsplit_once('/')
+                .map(|(parent, _)| parent.to_string())
+                .unwrap_or_default(),
+        )
+    }
+
+    pub fn summary(&self) -> String {
+        match (self.folder_count, self.file_count) {
+            (0, 0) => "Empty folder".into(),
+            (0, 1) => "1 file".into(),
+            (0, files) => format!("{files} files"),
+            (1, 0) => "1 folder".into(),
+            (folders, 0) => format!("{folders} folders"),
+            (1, 1) => "1 folder · 1 file".into(),
+            (1, files) => format!("1 folder · {files} files"),
+            (folders, 1) => format!("{folders} folders · 1 file"),
+            (folders, files) => format!("{folders} folders · {files} files"),
+        }
+    }
+}
+
+fn normalize_archive_path(path: &str) -> String {
+    split_archive_path(path).join("/")
+}
+
+fn split_archive_path(path: &str) -> Vec<&str> {
+    path.split('/')
+        .filter(|part| !part.is_empty() && *part != "." && *part != "..")
+        .collect()
+}
+
+/// What one extraction actually wrote.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ExtractReport {
+    pub destination: PathBuf,
+    pub files: usize,
+    pub folders: usize,
+    pub bytes: u64,
+    /// Entries deliberately not written (unsafe or unsupported symlinks).
+    pub skipped: Vec<String>,
+}
+
+impl ExtractReport {
+    pub fn new(destination: &Path) -> Self {
+        Self {
+            destination: destination.to_path_buf(),
+            ..Self::default()
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        if self.files == 0 && self.folders == 0 {
+            return "Nothing to extract".into();
+        }
+        let mut parts = vec![format!("{} files", self.files)];
+        if self.folders > 0 {
+            parts.push(format!("{} folders", self.folders));
+        }
+        if !self.skipped.is_empty() {
+            parts.push(format!("{} skipped", self.skipped.len()));
+        }
+        parts.join(" · ")
+    }
+}
+
+/// The archive format for `path`, if the extension is supported.
+pub fn detect(path: &Path) -> Option<ArchiveFormat> {
+    ArchiveFormat::from_path(path)
+}
+
+pub fn is_archive(path: &Path) -> bool {
+    detect(path).is_some()
+}
+
+/// List an archive. Listing never writes anything.
+///
+/// A password is only needed for archives with encrypted headers (7z/RAR) or
+/// to inspect encrypted entries; ZIP listings work without one.
+pub fn list(path: &Path, password: Option<&str>) -> Result<ArchiveInfo, ArchiveError> {
+    let format = detect(path).ok_or_else(|| unsupported(path))?;
+    if !path.is_file() {
+        return Err(ArchiveError::io(
+            path,
+            std::io::Error::new(std::io::ErrorKind::NotFound, "archive not found"),
+        ));
+    }
+
+    match format {
+        ArchiveFormat::Zip => zip::list(path, format),
+        format if format.is_tar() => tar::list(path, format),
+        ArchiveFormat::SevenZ => sevenz::list(path, password),
+        ArchiveFormat::Rar => external::list(path, password),
+        _ => Err(unsupported(path)),
+    }
+}
+
+/// Extract every safe entry into `destination`, creating it when needed.
+fn archive_cache_dir(archive: &Path) -> PathBuf {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    archive.hash(&mut hasher);
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("aperture/archive-{:016x}", hasher.finish()))
+}
+
+/// Extract one entry into a private cache directory and return its path.
+///
+/// This extracts the whole archive once, then reuses the cached copy. It is a
+/// blocking call and must run on a worker thread.
+pub fn extract_temporary(
+    archive: &Path,
+    entry_path: &str,
+    password: Option<&str>,
+) -> Result<PathBuf, ArchiveError> {
+    let relative = safe_relative_path(entry_path)?;
+    if relative.as_os_str().is_empty() {
+        return Err(ArchiveError::UnsafePath(entry_path.into()));
+    }
+
+    let directory = archive_cache_dir(archive);
+    let target = directory.join(&relative);
+    if !target.exists() {
+        extract(archive, &directory, password)?;
+    }
+    if !target.exists() {
+        return Err(ArchiveError::message(format!(
+            "Entry not found in archive: {entry_path}"
+        )));
+    }
+    Ok(target)
+}
+
+/// Copy selected entries out of an archive into a destination directory.
+///
+/// Only the named entries are copied; the rest of the archive stays in the
+/// private cache. Names collide-free via `ops::unique_path`. Blocking.
+pub fn extract_entries_to(
+    archive: &Path,
+    entries: &[String],
+    destination: &Path,
+    password: Option<&str>,
+) -> Result<Vec<PathBuf>, ArchiveError> {
+    let directory = archive_cache_dir(archive);
+    let mut sources = Vec::new();
+    for raw in entries {
+        let relative = safe_relative_path(raw)?;
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let source = directory.join(&relative);
+        if !source.exists() {
+            extract(archive, &directory, password)?;
+            break;
+        }
+    }
+    for raw in entries {
+        let relative = safe_relative_path(raw)?;
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let source = directory.join(&relative);
+        if !source.is_file() {
+            return Err(ArchiveError::message(format!(
+                "Entry not found in archive: {raw}"
+            )));
+        }
+        sources.push(source);
+    }
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::ops::transfer(&sources, destination, false)
+        .map_err(|error| ArchiveError::message(error.to_string()))
+}
+
+pub fn extract(
+    path: &Path,
+    destination: &Path,
+    password: Option<&str>,
+) -> Result<ExtractReport, ArchiveError> {
+    let format = detect(path).ok_or_else(|| unsupported(path))?;
+
+    fs::create_dir_all(destination).map_err(|error| ArchiveError::io(destination, error))?;
+    if !destination.is_dir() {
+        return Err(ArchiveError::message(format!(
+            "“{}” is not a folder",
+            destination.display()
+        )));
+    }
+
+    match format {
+        ArchiveFormat::Zip => zip::extract(path, destination, password),
+        format if format.is_tar() => tar::extract(path, format, destination),
+        ArchiveFormat::SevenZ => sevenz::extract(path, destination, password),
+        ArchiveFormat::Rar => external::extract(path, destination, password),
+        _ => Err(unsupported(path)),
+    }
+}
+
+fn unsupported(path: &Path) -> ArchiveError {
+    ArchiveError::Unsupported(
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string()),
+    )
+}
+
+pub(crate) fn password_or_empty(password: Option<&str>) -> sevenz_rust2::Password {
+    match password {
+        Some(password) if !password.is_empty() => sevenz_rust2::Password::from(password),
+        _ => sevenz_rust2::Password::empty(),
+    }
+}
+
+/// DOS timestamps have no timezone. Treating them as UTC is predictable and
+/// avoids DST ambiguity when the same archive is read in different sessions.
+pub(crate) fn zip_time_to_system_time(time: ::zip::DateTime) -> Option<SystemTime> {
+    use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
+
+    let date = NaiveDate::from_ymd_opt(time.year().into(), time.month().into(), time.day().into())?;
+    let clock = NaiveTime::from_hms_opt(
+        time.hour().into(),
+        time.minute().into(),
+        time.second().into(),
+    )?;
+    let naive = date.and_time(clock);
+    Some(Utc.from_utc_datetime(&naive).into())
+}
+
+/// Convert a Windows FILETIME (100 ns since 1601) without panicking.
+pub(crate) fn nt_time_to_system_time(time: sevenz_rust2::NtTime) -> Option<SystemTime> {
+    const TICKS_PER_SECOND: u64 = 10_000_000;
+    const EPOCH_DIFFERENCE: u64 = 11_644_473_600;
+
+    let ticks: u64 = time.into();
+    if ticks == 0 {
+        return None;
+    }
+    let seconds = (ticks / TICKS_PER_SECOND).checked_sub(EPOCH_DIFFERENCE)?;
+    let nanos = ((ticks % TICKS_PER_SECOND) * 100) as u32;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_compound_suffixes_before_simple_ones() {
+        assert_eq!(
+            ArchiveFormat::from_path(Path::new("photos.TAR.GZ")),
+            Some(ArchiveFormat::TarGz)
+        );
+        assert_eq!(
+            ArchiveFormat::from_path(Path::new("backup.tgz")),
+            Some(ArchiveFormat::TarGz)
+        );
+        assert_eq!(
+            ArchiveFormat::from_path(Path::new("source.tar.zst")),
+            Some(ArchiveFormat::TarZst)
+        );
+        assert_eq!(ArchiveFormat::from_path(Path::new("notes.txt")), None);
+        assert_eq!(
+            ArchiveFormat::from_path(Path::new("thing.ZIP")),
+            Some(ArchiveFormat::Zip)
+        );
+    }
+
+    #[test]
+    fn info_counts_and_sorts() {
+        let mut folder = ArchiveEntry::from_raw("b/");
+        folder.is_dir = true;
+        let mut file = ArchiveEntry::from_raw("b/file10.txt");
+        file.size = 10;
+        let mut unsafe_entry = ArchiveEntry::from_raw("../escape.txt");
+        unsafe_entry.size = 5;
+
+        let info = ArchiveInfo::new(
+            Path::new("x.zip"),
+            ArchiveFormat::Zip,
+            vec![file, folder, unsafe_entry],
+        );
+        assert_eq!(info.folder_count, 1);
+        assert_eq!(info.file_count, 2);
+        assert_eq!(info.total_size, 15);
+        assert_eq!(info.unsafe_entries, 1);
+        assert_eq!(
+            info.entries
+                .iter()
+                .find(|entry| entry.is_dir)
+                .map(|entry| entry.path.as_str()),
+            Some("b")
+        );
+    }
+
+    #[test]
+    fn root_entries_are_hidden() {
+        let root = ArchiveEntry::from_raw("./");
+        let file = ArchiveEntry::from_raw("./a.txt");
+        let info = ArchiveInfo::new(Path::new("x.tar"), ArchiveFormat::Tar, vec![root, file]);
+        assert_eq!(info.entries.len(), 1);
+        assert_eq!(info.entries[0].path, "a.txt");
+    }
+
+    #[test]
+    fn browsing_synthesizes_missing_folders() {
+        let mut folder = ArchiveEntry::from_raw("folder/");
+        folder.is_dir = true;
+        folder.mode = Some(0o040755);
+        folder.modified = Some(SystemTime::UNIX_EPOCH);
+
+        let mut b = ArchiveEntry::from_raw("folder/b.txt");
+        b.size = 4;
+        let mut c = ArchiveEntry::from_raw("folder/deep/c.txt");
+        c.size = 5;
+        let mut e = ArchiveEntry::from_raw("other/e.txt");
+        e.size = 6;
+        let mut a = ArchiveEntry::from_raw("a.txt");
+        a.size = 3;
+        let escape = ArchiveEntry::from_raw("../escape.txt");
+
+        let info = ArchiveInfo::new(
+            Path::new("x.zip"),
+            ArchiveFormat::Zip,
+            vec![folder, b, c, e, a, escape],
+        );
+
+        let root = info.browse("");
+        assert_eq!(root.entries.len(), 3);
+        assert_eq!(root.folder_count, 2);
+        assert_eq!(root.file_count, 1);
+        assert_eq!(root.total_size, 3);
+        assert_eq!(
+            root.entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["folder", "other", "a.txt"]
+        );
+        assert_eq!(root.entries[0].mode, Some(0o040755));
+        assert_eq!(root.entries[0].modified, Some(SystemTime::UNIX_EPOCH));
+        assert_eq!(info.unsafe_entries().len(), 1);
+
+        let folder_listing = info.browse("folder/");
+        assert_eq!(folder_listing.path, "folder");
+        assert_eq!(folder_listing.folder_count, 1);
+        assert_eq!(folder_listing.file_count, 1);
+        assert_eq!(
+            folder_listing
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["deep", "b.txt"]
+        );
+        assert_eq!(folder_listing.entries[1].size, 4);
+
+        let deep = info.browse("folder/deep");
+        assert_eq!(deep.file_count, 1);
+        assert_eq!(deep.entries[0].path, "folder/deep/c.txt");
+        assert_eq!(deep.parent().as_deref(), Some("folder"));
+
+        let missing = info.browse("missing");
+        assert!(missing.is_empty());
+        assert_eq!(missing.summary(), "Empty folder");
+        assert_eq!(missing.parent().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn browsing_hides_unsafe_paths_and_counts_hidden_entries() {
+        let hidden = ArchiveEntry::from_raw(".config/settings.toml");
+        let escape = ArchiveEntry::from_raw("../../etc/passwd");
+        let info = ArchiveInfo::new(Path::new("x.tar"), ArchiveFormat::Tar, vec![hidden, escape]);
+
+        let root = info.browse("");
+        assert_eq!(root.folder_count, 1);
+        assert_eq!(root.hidden_count, 1);
+        assert_eq!(root.entries[0].name, ".config");
+        assert!(!root.entries.iter().any(|entry| entry.path.contains("..")));
+    }
+}

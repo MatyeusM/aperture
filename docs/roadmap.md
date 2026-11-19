@@ -1,0 +1,62 @@
+# Roadmap
+
+## Milestone 0 — engine (done)
+
+- [x] Cargo-only workspace with cxx-qt 0.10 and Qt 6
+- [x] pure-Rust core crate: system detection, listing, sorting, places,
+      mounted devices, `.desktop` icons, settings, image metadata, file
+      operations
+- [x] archive detection, listing, and safe extraction for ZIP, TAR, TAR.GZ,
+      TAR.XZ, TAR.BZ2, TAR.ZST, 7z, and RAR
+- [x] archive path validation and symlink-escape protection
+- [x] 68 core unit tests
+- [x] Rajdhani + curated MDI SVGs
+- [x] project docs: architecture, design, scope, theme schema
+
+## Milestone 1 — v1 interface
+
+- [x] cxx-qt bridge and QML module scaffolding
+- [ ] one browser tab per window; deduplicated archive and image tabs
+- [ ] list view with sortable columns
+- [ ] icons view with large image thumbnails
+- [ ] places and mounted-devices sidebar, breadcrumbs, back/forward/up, path
+      entry, filter
+- [ ] streaming, cancellable navigation with a slow-volume state
+- [ ] multi-select and keyboard navigation
+- [ ] copy/cut/paste with system clipboard integration
+- [ ] rename, new folder, trash delete, permanent delete, properties
+- [ ] open with default app, open terminal here, copy path/name
+- [ ] drag and drop: internal move/copy, external drops, drag out
+- [ ] current-directory watcher with debounced refresh
+- [ ] browsable archives with internal navigation and extraction
+- [ ] single-image viewer with zoom, pan, previous/next, copy image
+- [ ] theme loading, hot reload, and the Edit theme action
+- [ ] settings persistence and session restore
+- [ ] accessibility names, focus order, reduced motion
+- [ ] live Hyprland checks: list, icons, narrow window, drag/drop, clipboard
+
+## Milestone 2 — after v1
+
+- [ ] recursive search
+- [ ] command palette
+- [ ] trash browsing and restore
+- [ ] permission and ownership editing
+- [ ] mounting, unmounting, and network places
+- [ ] archive creation
+- [ ] opening files directly from archives
+- [ ] undo journal
+- [ ] overwrite/conflict dialog
+- [ ] PDF and document previews
+- [ ] packaging and portal integration
+
+## Explicit non-goals
+
+- bookmarks
+- recent files
+- X11 support
+- split panes
+- a second browser tab in the same window
+- a built-in text editor
+- cloud sync
+- video or audio playback
+- a custom file-picker portal

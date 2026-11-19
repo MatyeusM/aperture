@@ -1,0 +1,6 @@
+[alias]
+dev = "run -p aperture-ui"
+test-all = "test --workspace"
+check-all = "check --workspace --all-targets"
+lint = "clippy --workspace --all-targets -- -D warnings"
+fmt-all = "fmt --all"

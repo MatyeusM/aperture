@@ -1,0 +1,200 @@
+//! File operations invoked by the browser toolbar and context menus.
+
+use core::pin::Pin;
+use std::path::PathBuf;
+
+use aperture_core::error::FsError;
+use cxx_qt::{CxxQtType, Threading};
+use cxx_qt_lib::{QString, QStringList};
+
+use crate::app::qobject::AppController;
+use crate::app_props::properties_text;
+use crate::shared::{copy_uri_list, set_clipboard_bytes, to_paths};
+
+impl AppController {
+    pub fn copy_paths(mut self: Pin<&mut Self>, paths: &QStringList, cut: bool) {
+        let paths = to_paths(paths);
+        if paths.is_empty() {
+            return;
+        }
+        self.as_mut().rust_mut().clipboard = paths.clone();
+        self.as_mut().set_clipboard_count(paths.len() as i32);
+        self.as_mut().set_clipboard_cut(cut);
+        std::thread::spawn(move || copy_uri_list(&paths));
+    }
+
+    pub fn paste(mut self: Pin<&mut Self>) {
+        let sources = self.clipboard.clone();
+        if sources.is_empty() {
+            return;
+        }
+        let cut = self.clipboard_cut;
+        self.as_mut().transfer_paths(sources, cut, "Pasted");
+    }
+
+    pub fn drop_paths(mut self: Pin<&mut Self>, paths: &QStringList, move_items: bool) {
+        let sources = to_paths(paths);
+        if sources.is_empty() {
+            return;
+        }
+        let label = if move_items { "Moved" } else { "Copied" };
+        self.as_mut().transfer_paths(sources, move_items, label);
+    }
+
+    fn transfer_paths(self: Pin<&mut Self>, sources: Vec<PathBuf>, cut: bool, label: &'static str) {
+        let destination = self.current.clone();
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let result = aperture_core::ops::transfer(&sources, &destination, cut);
+            let _ = thread.queue(move |mut object| match result {
+                Ok(created) => {
+                    object.as_mut().set_toast(QString::from(format!(
+                        "{label} {} item{}",
+                        created.len(),
+                        if created.len() == 1 { "" } else { "s" }
+                    )));
+                    object.as_mut().set_toast_kind(QString::from("info"));
+                    if cut {
+                        object.as_mut().rust_mut().clipboard.clear();
+                        object.as_mut().set_clipboard_count(0);
+                        object.as_mut().set_clipboard_cut(false);
+                    }
+                    object.as_mut().reload();
+                }
+                Err(error) => object
+                    .as_mut()
+                    .notify(QString::from(error.to_string()), QString::from("error")),
+            });
+        });
+    }
+
+    pub fn new_folder(self: Pin<&mut Self>, name: QString) {
+        let parent = self.current.clone();
+        let name = name.to_string();
+        self.spawn_op(
+            move || aperture_core::ops::create_folder(&parent, &name).map(|_| ()),
+            Some("Folder created"),
+            true,
+        );
+    }
+
+    pub fn rename_path(self: Pin<&mut Self>, path: QString, new_name: QString) {
+        let path = PathBuf::from(path.to_string());
+        let new_name = new_name.to_string();
+        self.spawn_op(
+            move || aperture_core::ops::rename(&path, &new_name).map(|_| ()),
+            Some("Renamed"),
+            true,
+        );
+    }
+
+    pub fn trash_paths(self: Pin<&mut Self>, paths: &QStringList) {
+        let paths = to_paths(paths);
+        if paths.is_empty() {
+            return;
+        }
+        self.spawn_op(
+            move || aperture_core::ops::trash(&paths),
+            Some("Moved to trash"),
+            true,
+        );
+    }
+
+    pub fn delete_paths(self: Pin<&mut Self>, paths: &QStringList) {
+        let paths = to_paths(paths);
+        if paths.is_empty() {
+            return;
+        }
+        self.spawn_op(
+            move || aperture_core::ops::delete_permanent(&paths),
+            Some("Deleted"),
+            true,
+        );
+    }
+
+    pub fn copy_path(self: Pin<&mut Self>, path: QString) {
+        let text = path.to_string();
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            set_clipboard_bytes("text/plain", text.as_bytes());
+            let _ = thread.queue(|mut object| {
+                object
+                    .as_mut()
+                    .notify(QString::from("Path copied"), QString::from("info"));
+            });
+        });
+    }
+
+    pub fn open_terminal(self: Pin<&mut Self>) {
+        let dir = self.current.clone();
+        self.spawn_op(move || aperture_core::ops::open_terminal(&dir), None, false);
+    }
+
+    pub fn open_external(self: Pin<&mut Self>, path: QString) {
+        let path = PathBuf::from(path.to_string());
+        self.spawn_op(
+            move || aperture_core::ops::open_external(&path),
+            None,
+            false,
+        );
+    }
+
+    pub fn show_properties(self: Pin<&mut Self>, path: QString) {
+        let path = PathBuf::from(path.to_string());
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let title = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            let text = properties_text(&path);
+            let _ = thread.queue(move |mut object| {
+                object.as_mut().set_properties_title(QString::from(&title));
+                object.as_mut().set_properties_text(QString::from(&text));
+                object.as_mut().set_properties_visible(true);
+            });
+        });
+    }
+
+    pub fn close_properties(self: Pin<&mut Self>) {
+        self.set_properties_visible(false);
+    }
+
+    pub fn notify(mut self: Pin<&mut Self>, message: QString, kind: QString) {
+        self.as_mut().set_toast(message);
+        self.as_mut().set_toast_kind(kind);
+    }
+
+    pub fn clear_toast(self: Pin<&mut Self>) {
+        self.set_toast(QString::default());
+    }
+
+    pub(crate) fn spawn_op<F>(
+        self: Pin<&mut Self>,
+        op: F,
+        success: Option<&'static str>,
+        reload: bool,
+    ) where
+        F: FnOnce() -> Result<(), FsError> + Send + 'static,
+    {
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let result = op();
+            let _ = thread.queue(move |mut object| match result {
+                Ok(()) => {
+                    if let Some(message) = success {
+                        object
+                            .as_mut()
+                            .notify(QString::from(message), QString::from("info"));
+                    }
+                    if reload {
+                        object.as_mut().reload();
+                    }
+                }
+                Err(error) => object
+                    .as_mut()
+                    .notify(QString::from(error.to_string()), QString::from("error")),
+            });
+        });
+    }
+}

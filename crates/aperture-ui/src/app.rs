@@ -1,0 +1,233 @@
+//! The browser QObject exposed to QML.
+//!
+//! The implementation is split across `app_state`, `app_scan`, `app_actions`,
+//! and `app_model`; this file is only the cxx-qt contract.
+
+#[cxx_qt::bridge]
+pub mod qobject {
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/qbytearray.h");
+        type QByteArray = cxx_qt_lib::QByteArray;
+
+        include!("cxx-qt-lib/qhash.h");
+        type QHash_i32_QByteArray = cxx_qt_lib::QHash<cxx_qt_lib::QHashPair_i32_QByteArray>;
+
+        include!("cxx-qt-lib/qmodelindex.h");
+        type QModelIndex = cxx_qt_lib::QModelIndex;
+
+        include!("cxx-qt-lib/qstring.h");
+        type QString = cxx_qt_lib::QString;
+
+        include!("cxx-qt-lib/qstringlist.h");
+        type QStringList = cxx_qt_lib::QStringList;
+
+        include!("cxx-qt-lib/qvariant.h");
+        type QVariant = cxx_qt_lib::QVariant;
+    }
+
+    unsafe extern "C++Qt" {
+        include!(<QtCore/QAbstractListModel>);
+        #[qobject]
+        type QAbstractListModel;
+    }
+
+    #[auto_cxx_name = Camel]
+    extern "RustQt" {
+        #[qobject]
+        #[base = QAbstractListModel]
+        #[qml_element]
+        #[qproperty(QString, path)]
+        #[qproperty(QString, display_path)]
+        #[qproperty(QString, home_path)]
+        #[qproperty(QString, platform_label)]
+        #[qproperty(bool, is_tiling)]
+        #[qproperty(bool, has_desktop)]
+        #[qproperty(bool, loading)]
+        #[qproperty(QString, error)]
+        #[qproperty(QString, summary)]
+        #[qproperty(i32, hidden_count)]
+        #[qproperty(i32, visible_count)]
+        #[qproperty(bool, show_hidden)]
+        #[qproperty(i32, view_mode)]
+        #[qproperty(i32, icon_size)]
+        #[qproperty(i32, sort_key)]
+        #[qproperty(bool, sort_ascending)]
+        #[qproperty(i32, theme_mode)]
+        #[qproperty(bool, sidebar_visible)]
+        #[qproperty(bool, can_go_back)]
+        #[qproperty(bool, can_go_forward)]
+        #[qproperty(bool, can_go_up)]
+        #[qproperty(i32, clipboard_count)]
+        #[qproperty(bool, clipboard_cut)]
+        #[qproperty(QString, toast)]
+        #[qproperty(QString, toast_kind)]
+        #[qproperty(QString, properties_title)]
+        #[qproperty(QString, properties_text)]
+        #[qproperty(bool, properties_visible)]
+        #[qproperty(QString, filter_text)]
+        type AppController = super::AppControllerRust;
+
+        #[qinvokable]
+        fn start(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn navigate(self: Pin<&mut Self>, path: QString);
+
+        #[qinvokable]
+        fn go_back(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn go_forward(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn go_up(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn reload(self: Pin<&mut Self>);
+
+        /// Abandon the in-flight scan without touching the disk.
+        #[qinvokable]
+        fn cancel_load(self: Pin<&mut Self>);
+
+        /// Open a row. Folders navigate; images and archives become tabs.
+        #[qinvokable]
+        fn open_path(
+            self: Pin<&mut Self>,
+            path: QString,
+            is_dir: bool,
+            is_image: bool,
+            is_archive: bool,
+        );
+
+        #[qinvokable]
+        fn set_filter(self: Pin<&mut Self>, text: QString);
+
+        #[qinvokable]
+        fn toggle_hidden(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn apply_hidden(self: Pin<&mut Self>, value: bool);
+
+        #[qinvokable]
+        fn choose_view_mode(self: Pin<&mut Self>, value: i32);
+
+        #[qinvokable]
+        fn choose_icon_size(self: Pin<&mut Self>, value: i32);
+
+        #[qinvokable]
+        fn set_sort(self: Pin<&mut Self>, key: i32, ascending: bool);
+
+        #[qinvokable]
+        fn choose_theme_mode(self: Pin<&mut Self>, value: i32);
+
+        #[qinvokable]
+        fn toggle_sidebar(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn row_path(self: &AppController, row: i32) -> QString;
+
+        #[qinvokable]
+        fn row_is_dir(self: &AppController, row: i32) -> bool;
+
+        #[qinvokable]
+        fn row_is_image(self: &AppController, row: i32) -> bool;
+
+        #[qinvokable]
+        fn row_is_archive(self: &AppController, row: i32) -> bool;
+
+        #[qinvokable]
+        fn open_row(self: Pin<&mut Self>, row: i32);
+
+        #[qinvokable]
+        fn sort_by(self: Pin<&mut Self>, key: i32);
+
+        #[qinvokable]
+        fn copy_paths(self: Pin<&mut Self>, paths: &QStringList, cut: bool);
+
+        #[qinvokable]
+        fn paste(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn drop_paths(self: Pin<&mut Self>, paths: &QStringList, move_items: bool);
+
+        #[qinvokable]
+        fn new_folder(self: Pin<&mut Self>, name: QString);
+
+        #[qinvokable]
+        fn rename_path(self: Pin<&mut Self>, path: QString, new_name: QString);
+
+        #[qinvokable]
+        fn trash_paths(self: Pin<&mut Self>, paths: &QStringList);
+
+        #[qinvokable]
+        fn delete_paths(self: Pin<&mut Self>, paths: &QStringList);
+
+        #[qinvokable]
+        fn copy_path(self: Pin<&mut Self>, path: QString);
+
+        #[qinvokable]
+        fn open_terminal(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn open_external(self: Pin<&mut Self>, path: QString);
+
+        #[qinvokable]
+        fn show_properties(self: Pin<&mut Self>, path: QString);
+
+        #[qinvokable]
+        fn close_properties(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn notify(self: Pin<&mut Self>, message: QString, kind: QString);
+
+        #[qinvokable]
+        fn clear_toast(self: Pin<&mut Self>);
+
+        #[qsignal]
+        fn request_open_image(self: Pin<&mut Self>, path: QString);
+
+        #[qsignal]
+        fn request_open_archive(self: Pin<&mut Self>, path: QString);
+
+        #[qinvokable]
+        #[cxx_override]
+        fn data(self: &AppController, index: &QModelIndex, role: i32) -> QVariant;
+
+        #[qinvokable]
+        #[cxx_override]
+        #[cxx_name = "roleNames"]
+        fn role_names(self: &AppController) -> QHash_i32_QByteArray;
+
+        #[qinvokable]
+        #[cxx_override]
+        #[cxx_name = "rowCount"]
+        fn row_count(self: &AppController, parent: &QModelIndex) -> i32;
+    }
+
+    unsafe extern "RustQt" {
+        #[inherit]
+        #[cxx_name = "beginInsertRows"]
+        unsafe fn begin_insert_rows(
+            self: Pin<&mut AppController>,
+            parent: &QModelIndex,
+            first: i32,
+            last: i32,
+        );
+
+        #[inherit]
+        #[cxx_name = "endInsertRows"]
+        unsafe fn end_insert_rows(self: Pin<&mut AppController>);
+
+        #[inherit]
+        #[cxx_name = "beginResetModel"]
+        unsafe fn begin_reset_model(self: Pin<&mut AppController>);
+
+        #[inherit]
+        #[cxx_name = "endResetModel"]
+        unsafe fn end_reset_model(self: Pin<&mut AppController>);
+    }
+
+    impl cxx_qt::Threading for AppController {}
+}
+
+use crate::app_state::AppControllerRust;

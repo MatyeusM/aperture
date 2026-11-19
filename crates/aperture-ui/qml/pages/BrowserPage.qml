@@ -1,0 +1,300 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Aperture 1.0
+
+Item {
+    id: root
+
+    property var controller: null
+    property var archive: null
+    signal requestNewFolder()
+    signal requestRename(string path)
+    signal requestDelete(var paths, bool permanent)
+    signal requestProperties()
+    signal requestShortcuts()
+
+    property bool waiting: false
+    property string selectedPath: selection.firstPath()
+
+    SelectionState {
+        id: selection
+        controller: root.controller
+    }
+
+    Connections {
+        target: root.controller
+        function onLoadingChanged() {
+            if (!root.controller) {
+                root.waiting = false;
+                return;
+            }
+            if (root.controller.loading)
+                waitTimer.restart();
+            else {
+                waitTimer.stop();
+                root.waiting = false;
+            }
+        }
+    }
+
+    Timer {
+        id: waitTimer
+        interval: 400
+        onTriggered: root.waiting = root.controller && root.controller.loading
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        BrowserToolbar {
+            id: toolbar
+            Layout.fillWidth: true
+            controller: root.controller
+            onRequestNewFolder: root.requestNewFolder()
+            onRequestProperties: root.requestProperties()
+            onRequestShortcuts: root.requestShortcuts()
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            height: 2
+            color: Theme.border
+            clip: true
+            visible: root.controller && root.controller.loading
+
+            Rectangle {
+                width: parent.width / 3
+                height: 2
+                color: Theme.accent
+                NumberAnimation on x {
+                    from: -parent.width
+                    to: parent.width * 3
+                    duration: 900
+                    loops: Animation.Infinite
+                    running: root.controller && root.controller.loading && Theme.animations
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
+            Sidebar {
+                Layout.fillHeight: true
+                controller: root.controller
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+
+                DropArea {
+                    id: dropArea
+                    anchors.fill: parent
+
+                    onEntered: function(drag) {
+                        dropHighlight.visible = true;
+                    }
+                    onExited: dropHighlight.visible = false
+                    onDropped: function(drop) {
+                        dropHighlight.visible = false;
+                        var fromArchive = drop.getDataAsString("application/x-aperture-archive");
+                        if (fromArchive && root.archive) {
+                            var entries = drop.getDataAsString("application/x-aperture-entries")
+                                .split("\n").filter(Boolean);
+                            root.archive.extractEntriesTo(fromArchive, entries, root.controller.path);
+                        } else {
+                        var internal = drop.getDataAsString("application/x-aperture-paths");
+                        if (internal) {
+                            var action = drop.getDataAsString("application/x-aperture-action");
+                            root.controller.dropPaths(
+                                internal.split("\n").filter(Boolean),
+                                action === "move"
+                            );
+                        } else if (drop.urls.length) {
+                            var paths = [];
+                            for (var i = 0; i < drop.urls.length; i++)
+                                paths.push(Paths.fromUri(drop.urls[i]));
+                            root.controller.dropPaths(paths, false);
+                        }
+                        }
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.RightButton
+                    onClicked: emptyMenu.popup()
+                }
+
+                Rectangle {
+                    id: dropHighlight
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    visible: false
+                    color: "transparent"
+                    border.width: 2
+                    border.color: Theme.accent
+                }
+
+                StackLayout {
+                    id: views
+                    anchors.fill: parent
+                    currentIndex: root.controller ? root.controller.viewMode : 0
+
+                    FileListView {
+                        controller: root.controller
+                        selection: selection
+                        contextMenu: fileMenu
+                    }
+
+                    FileGridView {
+                        controller: root.controller
+                        selection: selection
+                        contextMenu: fileMenu
+                    }
+                }
+
+                EmptyState {
+                    anchors.fill: parent
+                    controller: root.controller
+                    onRequestNewFolder: root.requestNewFolder()
+                    onRequestHiddenToggle: root.controller.toggleHidden()
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: Theme.background
+                    visible: root.controller && root.controller.error.length > 0
+
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        spacing: Theme.spaceMd
+                        width: Math.min(480, parent.width - Theme.space2xl)
+
+                        AppIcon {
+                            Layout.alignment: Qt.AlignHCenter
+                            name: "alert-circle-outline"
+                            size: 44
+                            tint: Theme.danger
+                        }
+                        Text {
+                            text: root.controller ? root.controller.error : ""
+                            color: Theme.text
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontBase
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                            Layout.fillWidth: true
+                        }
+                        Button {
+                            text: qsTr("Retry")
+                            font.family: Theme.fontFamily
+                            Layout.alignment: Qt.AlignHCenter
+                            onClicked: root.controller.reload()
+                            background: Rectangle { color: Theme.accent }
+                            palette.buttonText: Theme.accentText
+                        }
+                    }
+                }
+
+                Rectangle {
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    anchors.margins: Theme.spaceMd
+                    visible: root.waiting
+                    color: Theme.surfaceRaised
+                    border.width: 1
+                    border.color: Theme.border
+
+                    RowLayout {
+                        anchors.margins: Theme.spaceSm
+                        spacing: Theme.spaceSm
+                        Text {
+                            text: qsTr("Waiting for drive…")
+                            color: Theme.text
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontBase
+                        }
+                        Button {
+                            text: qsTr("Cancel")
+                            flat: true
+                            font.family: Theme.fontFamily
+                            palette.buttonText: Theme.accent
+                            onClicked: root.controller.cancelLoad()
+                        }
+                    }
+                }
+            }
+        }
+
+        StatusBar {
+            Layout.fillWidth: true
+            controller: root.controller
+            selection: selection
+        }
+    }
+
+    AppMenu {
+        id: fileMenu
+        property string targetPath: ""
+        property int targetRow: -1
+
+        MenuItem { text: qsTr("Open"); onTriggered: root.controller.openRow(fileMenu.targetRow) }
+        MenuItem { text: qsTr("Open with default application"); onTriggered: root.controller.openExternal(fileMenu.targetPath) }
+        MenuSeparator {}
+        MenuItem { text: qsTr("Cut"); onTriggered: root.controller.copyPaths(selection.paths(), true) }
+        MenuItem { text: qsTr("Copy"); onTriggered: root.controller.copyPaths(selection.paths(), false) }
+        MenuItem { text: qsTr("Copy path"); onTriggered: root.controller.copyPath(fileMenu.targetPath) }
+        MenuSeparator {}
+        MenuItem { text: qsTr("Rename"); onTriggered: root.requestRename(fileMenu.targetPath) }
+        MenuItem { text: qsTr("Move to trash"); onTriggered: root.requestDelete(selection.paths(), false) }
+        MenuItem { text: qsTr("Delete permanently"); onTriggered: root.requestDelete(selection.paths(), true) }
+        MenuSeparator {}
+        MenuItem { text: qsTr("Properties"); onTriggered: root.controller.showProperties(fileMenu.targetPath) }
+    }
+
+    AppMenu {
+        id: emptyMenu
+        MenuItem { text: qsTr("New folder"); onTriggered: root.requestNewFolder() }
+        MenuItem { text: qsTr("Paste"); enabled: root.controller && root.controller.clipboardCount > 0; onTriggered: root.controller.paste() }
+        MenuSeparator {}
+        MenuItem { text: qsTr("Select all"); onTriggered: selection.selectAll() }
+        MenuItem { text: qsTr("Refresh"); onTriggered: root.controller.reload() }
+        MenuItem { text: qsTr("Open terminal here"); onTriggered: root.controller.openTerminal() }
+    }
+
+    function focusPath() {
+        toolbar.focusPath();
+    }
+
+    function selectAll() {
+        selection.selectAll();
+    }
+
+    function clearSelection() {
+        selection.clear();
+    }
+
+    function copySelection(cut) {
+        if (selection.count)
+            root.controller.copyPaths(selection.paths(), cut);
+    }
+
+    function paste() {
+        root.controller.paste();
+    }
+
+    function showProperties() {
+        root.requestProperties();
+    }
+
+    function showEmptyMenu() {
+        emptyMenu.popup();
+    }
+}

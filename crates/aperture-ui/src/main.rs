@@ -1,0 +1,67 @@
+//! Aperture's Qt entry point.
+
+mod app;
+mod app_actions;
+mod app_model;
+mod app_ops;
+mod app_props;
+mod app_scan;
+mod app_state;
+mod archive_actions;
+mod archive_apply;
+mod archive_model;
+mod archive_rows;
+mod devices_model;
+mod image_copy;
+mod image_viewer;
+mod places_model;
+mod qml_debug;
+mod runtime;
+mod shared;
+mod tabs_model;
+mod tabs_state;
+mod theme_bridge;
+mod variant;
+
+use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
+
+fn main() {
+    runtime::init();
+
+    let mut app = QGuiApplication::new();
+    if let Some(app) = app.as_mut() {
+        app.set_application_name(&QString::from("Aperture"));
+    }
+    if let Some(app) = app.as_mut() {
+        app.set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
+    }
+
+    let mut engine = QQmlApplicationEngine::new();
+    if let Some(engine) = engine.as_mut() {
+        engine
+            .on_object_created(|_, object, _| {
+                if object.is_null() {
+                    eprintln!("Aperture: root QML object is null");
+                }
+            })
+            .release();
+    }
+    if let Some(engine) = engine.as_mut() {
+        engine
+            .on_object_creation_failed(|_, url| {
+                eprintln!("Aperture: QML creation failed for {url}");
+            })
+            .release();
+    }
+    let mut messages = QString::default();
+    qml_debug::qml_debug::install_message_handler(&mut messages);
+    if let Some(engine) = engine.as_mut() {
+        engine.load(&QUrl::from("qrc:/qt/qml/Aperture/qml/Main.qml"));
+    }
+    let captured = messages.to_string();
+    qml_debug::qml_debug::clear_message_buffer();
+    if !captured.is_empty() {
+        eprintln!("Aperture: Qt messages during QML load:\n{captured}");
+    }
+    let _code = app.pin_mut().exec();
+}

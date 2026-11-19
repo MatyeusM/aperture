@@ -1,0 +1,17 @@
+# Local reference checkouts — useful while designing, never part of the build.
+/.references/
+
+# Rust
+/target/
+**/*.rs.bk
+
+# Editor / OS noise
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Local runtime state and scratch captures
+/.cache/
+*.log

@@ -1,0 +1,176 @@
+//! Browser state and the small presentation helpers that do not touch Qt.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+
+use aperture_core::entry::{FileEntry, human_size};
+use aperture_core::listing::ListingOptions;
+use aperture_core::settings::{ThemeMode, ViewMode};
+use cxx_qt_lib::QString;
+
+use crate::runtime;
+use crate::shared::{display_path, sort_key_index};
+
+pub struct AppControllerRust {
+    pub(crate) entries: Vec<FileEntry>,
+    pub(crate) visible: Vec<usize>,
+    pub(crate) filter: String,
+    pub(crate) options: ListingOptions,
+    pub(crate) generation: Arc<AtomicU64>,
+
+    pub(crate) path: QString,
+    pub(crate) display_path: QString,
+    pub(crate) home_path: QString,
+    pub(crate) platform_label: QString,
+    pub(crate) is_tiling: bool,
+    pub(crate) has_desktop: bool,
+    pub(crate) loading: bool,
+    pub(crate) error: QString,
+    pub(crate) summary: QString,
+    pub(crate) hidden_count: i32,
+    pub(crate) visible_count: i32,
+    pub(crate) show_hidden: bool,
+    pub(crate) view_mode: i32,
+    pub(crate) icon_size: i32,
+    pub(crate) sort_key: i32,
+    pub(crate) sort_ascending: bool,
+    pub(crate) theme_mode: i32,
+    pub(crate) sidebar_visible: bool,
+    pub(crate) can_go_back: bool,
+    pub(crate) can_go_forward: bool,
+    pub(crate) can_go_up: bool,
+    pub(crate) clipboard_count: i32,
+    pub(crate) clipboard_cut: bool,
+    pub(crate) toast: QString,
+    pub(crate) toast_kind: QString,
+    pub(crate) properties_title: QString,
+    pub(crate) properties_text: QString,
+    pub(crate) properties_visible: bool,
+    pub(crate) filter_text: QString,
+
+    pub(crate) current: PathBuf,
+    pub(crate) back: Vec<PathBuf>,
+    pub(crate) forward: Vec<PathBuf>,
+    pub(crate) clipboard: Vec<PathBuf>,
+}
+
+impl Default for AppControllerRust {
+    fn default() -> Self {
+        let system = runtime::system();
+        let settings = runtime::settings()
+            .lock()
+            .map(|settings| settings.clone())
+            .unwrap_or_default();
+        let current = settings.restore_path(system);
+        let options = ListingOptions {
+            show_hidden: settings.show_hidden,
+            hide_desktop: !system.show_desktop_place(),
+            sort: settings.sort_key,
+            ascending: settings.sort_ascending,
+        };
+
+        Self {
+            entries: Vec::new(),
+            visible: Vec::new(),
+            filter: String::new(),
+            options,
+            generation: Arc::new(AtomicU64::new(0)),
+            path: QString::from(current.to_string_lossy().as_ref()),
+            display_path: QString::from(display_path(&current, &system.home_dir)),
+            home_path: QString::from(system.home_dir.to_string_lossy().as_ref()),
+            platform_label: QString::from(format!(
+                "{} · {}",
+                system.desktop_label,
+                if system.is_tiling {
+                    "tiling"
+                } else {
+                    "desktop"
+                }
+            )),
+            is_tiling: system.is_tiling,
+            has_desktop: system.has_desktop,
+            loading: false,
+            error: QString::default(),
+            summary: QString::default(),
+            hidden_count: 0,
+            visible_count: 0,
+            show_hidden: settings.show_hidden,
+            view_mode: match settings.view_mode {
+                ViewMode::List => 0,
+                ViewMode::Icons => 1,
+            },
+            icon_size: settings.icon_size as i32,
+            sort_key: sort_key_index(settings.sort_key),
+            sort_ascending: settings.sort_ascending,
+            theme_mode: match settings.theme {
+                ThemeMode::System => 0,
+                ThemeMode::Dark => 1,
+                ThemeMode::Light => 2,
+            },
+            sidebar_visible: settings.sidebar_visible,
+            can_go_back: false,
+            can_go_forward: false,
+            can_go_up: current.parent().is_some(),
+            clipboard_count: 0,
+            clipboard_cut: false,
+            toast: QString::default(),
+            toast_kind: QString::from("info"),
+            properties_title: QString::default(),
+            properties_text: QString::default(),
+            properties_visible: false,
+            filter_text: QString::default(),
+            current,
+            back: Vec::new(),
+            forward: Vec::new(),
+            clipboard: Vec::new(),
+        }
+    }
+}
+
+impl AppControllerRust {
+    pub(crate) fn rebuild_visible(&mut self) {
+        self.visible.clear();
+        let needle = self.filter.to_lowercase();
+        for (index, entry) in self.entries.iter().enumerate() {
+            if needle.is_empty() || entry.name.to_lowercase().contains(&needle) {
+                self.visible.push(index);
+            }
+        }
+    }
+
+    pub(crate) fn summary_text(&self) -> String {
+        let folders = self.entries.iter().filter(|entry| entry.is_dir).count();
+        let files = self.entries.len() - folders;
+        let total: u64 = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.is_dir)
+            .map(|entry| entry.size)
+            .sum();
+        let mut parts = Vec::new();
+        match folders {
+            0 => {}
+            1 => parts.push("1 folder".to_string()),
+            count => parts.push(format!("{count} folders")),
+        }
+        match files {
+            0 => {}
+            1 => parts.push("1 file".to_string()),
+            count => parts.push(format!("{count} files")),
+        }
+        if total > 0 {
+            parts.push(human_size(total));
+        }
+        if parts.is_empty() {
+            "Empty folder".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
+
+    pub(crate) fn entry_at(&self, row: i32) -> Option<&FileEntry> {
+        let index = *self.visible.get(row as usize)?;
+        self.entries.get(index)
+    }
+}

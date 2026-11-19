@@ -1,0 +1,344 @@
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::system::SystemInfo;
+
+/// The XDG user folders, as configured for this session.
+///
+/// Paths are kept even when the folder does not exist yet. Checking existence
+/// here would stat the filesystem on whatever thread builds the sidebar, which
+/// is exactly the kind of blocking an unready drive causes. The browser reports
+/// a missing folder when the user opens it instead.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct XdgDirs {
+    pub desktop: Option<PathBuf>,
+    pub documents: Option<PathBuf>,
+    pub downloads: Option<PathBuf>,
+    pub pictures: Option<PathBuf>,
+    pub music: Option<PathBuf>,
+    pub videos: Option<PathBuf>,
+    pub public: Option<PathBuf>,
+    pub templates: Option<PathBuf>,
+    pub projects: Option<PathBuf>,
+}
+
+impl XdgDirs {
+    pub fn detect() -> Self {
+        Self {
+            desktop: dirs::desktop_dir(),
+            documents: dirs::document_dir(),
+            downloads: dirs::download_dir(),
+            pictures: dirs::picture_dir(),
+            music: dirs::audio_dir(),
+            videos: dirs::video_dir(),
+            public: dirs::public_dir(),
+            templates: dirs::template_dir(),
+            projects: std::env::var_os("XDG_PROJECTS_DIR")
+                .map(PathBuf::from)
+                .or_else(|| dirs::home_dir().map(|home| home.join("Projects"))),
+        }
+    }
+}
+
+/// A sidebar shortcut in the Places section.
+#[derive(Debug, Clone, Serialize)]
+pub struct Place {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub icon: String,
+    pub kind: String,
+    pub description: String,
+    /// Navigation count used to order XDG folders.
+    pub usage: u64,
+}
+
+impl Place {
+    fn new(
+        id: &str,
+        name: &str,
+        path: impl Into<PathBuf>,
+        icon: &str,
+        kind: &str,
+        description: &str,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            path: path.into(),
+            icon: icon.into(),
+            kind: kind.into(),
+            description: description.into(),
+            usage: 0,
+        }
+    }
+}
+
+/// Places in the default order. Home is pinned first; XDG folders are ordered
+/// by how often they have been opened.
+pub fn places_for(system: &SystemInfo) -> Vec<Place> {
+    places_for_usage(system, &BTreeMap::new())
+}
+
+pub fn places_for_usage(system: &SystemInfo, usage: &BTreeMap<String, u64>) -> Vec<Place> {
+    places_for_with(system, usage, &XdgDirs::detect())
+}
+
+/// Testable seam for the sidebar places.
+pub fn places_for_with(
+    system: &SystemInfo,
+    usage: &BTreeMap<String, u64>,
+    dirs: &XdgDirs,
+) -> Vec<Place> {
+    let mut places = vec![Place::new(
+        "home",
+        "Home",
+        &system.home_dir,
+        "home",
+        "home",
+        "Home folder",
+    )];
+
+    let mut xdg = xdg_places(system, dirs);
+    for place in &mut xdg {
+        place.usage = usage.get(&place.id).copied().unwrap_or(0);
+    }
+    // Stable sort: equal usage keeps the default XDG order.
+    xdg.sort_by_key(|place| Reverse(place.usage));
+    places.extend(xdg);
+
+    places
+}
+
+fn xdg_places(system: &SystemInfo, dirs: &XdgDirs) -> Vec<Place> {
+    let mut places = Vec::new();
+
+    if system.show_desktop_place()
+        && let Some(path) = &dirs.desktop
+    {
+        places.push(Place::new(
+            "desktop",
+            "Desktop",
+            path,
+            "monitor",
+            "xdg",
+            "Desktop folder",
+        ));
+    }
+
+    push_xdg(
+        &mut places,
+        "documents",
+        "Documents",
+        dirs.documents.as_deref(),
+        "file-document",
+        "Documents folder",
+    );
+    push_xdg(
+        &mut places,
+        "downloads",
+        "Downloads",
+        dirs.downloads.as_deref(),
+        "download",
+        "Downloads folder",
+    );
+    push_xdg(
+        &mut places,
+        "projects",
+        "Projects",
+        dirs.projects.as_deref(),
+        "folder",
+        "Projects folder",
+    );
+    push_xdg(
+        &mut places,
+        "pictures",
+        "Pictures",
+        dirs.pictures.as_deref(),
+        "image",
+        "Pictures folder",
+    );
+    push_xdg(
+        &mut places,
+        "music",
+        "Music",
+        dirs.music.as_deref(),
+        "music",
+        "Music folder",
+    );
+    push_xdg(
+        &mut places,
+        "videos",
+        "Videos",
+        dirs.videos.as_deref(),
+        "video",
+        "Videos folder",
+    );
+    push_xdg(
+        &mut places,
+        "public",
+        "Public",
+        dirs.public.as_deref(),
+        "folder",
+        "Public folder",
+    );
+    push_xdg(
+        &mut places,
+        "templates",
+        "Templates",
+        dirs.templates.as_deref(),
+        "folder",
+        "Templates folder",
+    );
+
+    places
+}
+
+fn push_xdg(
+    places: &mut Vec<Place>,
+    id: &str,
+    name: &str,
+    path: Option<&Path>,
+    icon: &str,
+    description: &str,
+) {
+    if let Some(path) = path {
+        places.push(Place::new(id, name, path, icon, "xdg", description));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn system(tiling: bool, desktop: bool) -> SystemInfo {
+        SystemInfo {
+            desktop: if desktop {
+                "GNOME".into()
+            } else {
+                "Hyprland".into()
+            },
+            desktop_label: if desktop {
+                "GNOME".into()
+            } else {
+                "Hyprland".into()
+            },
+            compositor: if tiling {
+                "hyprland".into()
+            } else {
+                "mutter".into()
+            },
+            session_type: "wayland".into(),
+            is_tiling: tiling,
+            has_desktop: desktop,
+            home_dir: PathBuf::from("/tmp"),
+            desktop_dir: Some(PathBuf::from("/tmp/Desktop")),
+            config_dir: PathBuf::from("/tmp/.config"),
+            data_dir: PathBuf::from("/tmp/.local/share"),
+            default_view: if tiling { "list" } else { "icons" },
+        }
+    }
+
+    fn dirs() -> XdgDirs {
+        XdgDirs {
+            desktop: Some(PathBuf::from("/tmp/Desktop")),
+            documents: Some(PathBuf::from("/tmp/Documents")),
+            downloads: Some(PathBuf::from("/tmp/Downloads")),
+            pictures: Some(PathBuf::from("/tmp/Pictures")),
+            music: Some(PathBuf::from("/tmp/Music")),
+            videos: Some(PathBuf::from("/tmp/Videos")),
+            public: None,
+            templates: None,
+            projects: None,
+        }
+    }
+
+    #[test]
+    fn tiling_session_never_gets_a_desktop_place() {
+        let places = places_for_with(&system(true, false), &BTreeMap::new(), &dirs());
+        assert!(!places.iter().any(|place| place.id == "desktop"));
+        assert_eq!(places.first().map(|place| place.id.as_str()), Some("home"));
+        assert!(
+            places
+                .iter()
+                .all(|place| place.kind == "home" || place.kind == "xdg")
+        );
+        assert!(!places.iter().any(|place| place.id == "trash"));
+        assert!(!places.iter().any(|place| place.id == "root"));
+    }
+
+    #[test]
+    fn xdg_folders_are_ordered_by_usage() {
+        let usage = BTreeMap::from([
+            ("documents".to_string(), 2),
+            ("downloads".to_string(), 5),
+            ("desktop".to_string(), 1),
+        ]);
+        let places = places_for_with(&system(false, true), &usage, &dirs());
+        assert_eq!(
+            places
+                .iter()
+                .map(|place| place.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "home",
+                "downloads",
+                "documents",
+                "desktop",
+                "pictures",
+                "music",
+                "videos"
+            ]
+        );
+        assert_eq!(places[0].usage, 0);
+        assert_eq!(places[1].usage, 5);
+    }
+
+    #[test]
+    fn equal_usage_keeps_the_default_order() {
+        let places = places_for_with(&system(false, true), &BTreeMap::new(), &dirs());
+        assert_eq!(
+            places
+                .iter()
+                .map(|place| place.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "home",
+                "desktop",
+                "documents",
+                "downloads",
+                "pictures",
+                "music",
+                "videos"
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_xdg_folders_still_appear_without_statting_them() {
+        let missing = XdgDirs {
+            documents: Some(PathBuf::from("/definitely/not/a/real/Documents")),
+            ..XdgDirs::default()
+        };
+        let places = places_for_with(&system(false, true), &BTreeMap::new(), &missing);
+        assert!(places.iter().any(|place| place.id == "documents"));
+        assert!(places.iter().all(|place| place.id != "desktop"));
+    }
+
+    #[test]
+    fn projects_place_uses_the_configured_directory() {
+        let dirs = XdgDirs {
+            projects: Some(PathBuf::from("/tmp/Projects")),
+            ..XdgDirs::default()
+        };
+        let places = places_for_with(&system(false, true), &BTreeMap::new(), &dirs);
+        assert!(
+            places
+                .iter()
+                .any(|place| place.id == "projects" && place.path == Path::new("/tmp/Projects"))
+        );
+    }
+}
