@@ -12,6 +12,10 @@
 *.swo
 .DS_Store
 
+# Generated from @mdi/js by scripts/fetch-assets.py. Run that script before
+# the first build; only the generator is tracked in git.
+/assets/icons/mdi/*
+
 # Local runtime state and scratch captures
 /.cache/
 *.log

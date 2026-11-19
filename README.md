@@ -84,7 +84,9 @@ and [AGENTS.md](AGENTS.md) before changing anything.
 - **Material Design Icons** (Apache-2.0), curated to the SVGs the UI uses.
   The icon source and license live in `assets/icons/mdi/`.
 
-Regenerate the vendored assets with:
+Fonts are tracked in `assets/fonts/`. The MDI SVGs are generated from
+`@mdi/js` and git-ignored, so run this once after cloning and before the first
+build:
 
 ```sh
 python3 scripts/fetch-assets.py

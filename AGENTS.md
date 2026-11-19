@@ -94,8 +94,10 @@ QML  ──►  cxx-qt bridge (crates/aperture-ui/src)  ──►  aperture-core
 12. **The app must run without optional tools.** ZIP, TAR/TAR.GZ, and 7z work
     natively. RAR uses `7z`/`unrar` if present; missing tools produce a friendly,
     actionable message, not a crash.
-13. **Vendored assets only.** The build must not fetch fonts or icons at compile
-    time. Run the asset script deliberately and commit the result.
+13. **Generated assets only.** The build must not fetch fonts or icons at
+    compile time. Fonts are tracked in `assets/fonts/`; MDI SVGs are generated
+    from `@mdi/js` by `scripts/fetch-assets.py` and are git-ignored. Run that
+    script once after cloning, and commit only changes to the generator.
 14. **No Linux icon theme, with one exception.** Files, folders, places, devices,
     and UI use the curated MDI set. Only a `.desktop` file may show the icon its
     `Icon=` value names; resolve it in `desktop.rs`, never by asking Qt for a

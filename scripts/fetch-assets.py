@@ -338,7 +338,7 @@ def vendor_icons() -> None:
         "- License: Pictogrammers Free License (see `LICENSE`)\n"
         f"- Vendored icons: {len(ICONS)} curated SVGs\n\n"
         "Regenerate with `python3 scripts/fetch-assets.py`. Add new names to\n"
-        "`ICONS` in that script; only the icons the UI uses are committed.\n",
+        "`ICONS` in that script; the generated SVGs are git-ignored.\n",
         encoding="utf-8",
     )
     print(f"  {len(ICONS)} icons -> {ICON_DIR.relative_to(ROOT)}")

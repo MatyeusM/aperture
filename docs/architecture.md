@@ -184,5 +184,7 @@ prevents startup.
 - `assets/fonts/**/*.ttf` at `qrc:/assets/fonts/...`;
 - `assets/icons/mdi/*.svg` at `qrc:/assets/icons/mdi/...`.
 
-Only curated icons are committed. `scripts/fetch-assets.py` is the single place
-that downloads assets, and it records upstream versions.
+The curated MDI SVGs are generated, not committed:
+`scripts/fetch-assets.py` is the single place that downloads them from
+`@mdi/js` and records the upstream version. Run it once after cloning, before
+the first build. Fonts are tracked; generated icons are git-ignored.

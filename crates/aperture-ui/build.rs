@@ -27,6 +27,18 @@ fn main() {
         .qml_files(files)
         .qml_files(singletons);
 
+    let has_icons = fs::read_dir("../../assets/icons/mdi")
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "svg"))
+        })
+        .unwrap_or(false);
+    assert!(
+        has_icons,
+        "MDI icons are missing. Run `python3 scripts/fetch-assets.py` before building."
+    );
+
     let assets = collect_assets();
     let resources = QResource::new().prefix("/").files(assets);
 
