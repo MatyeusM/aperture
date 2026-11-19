@@ -184,7 +184,8 @@ prevents startup.
 - `assets/fonts/**/*.ttf` at `qrc:/assets/fonts/...`;
 - `assets/icons/mdi/*.svg` at `qrc:/assets/icons/mdi/...`.
 
-The curated MDI SVGs are generated, not committed:
-`scripts/fetch-assets.py` is the single place that downloads them from
-`@mdi/js` and records the upstream version. Run it once after cloning, before
-the first build. Fonts are tracked; generated icons are git-ignored.
+MDI SVGs are generated, not committed. `scripts/fetch-assets.py` caches every
+glyph from `@mdi/js` into `assets/icons/mdi-all/`, scans Rust/QML sources for
+icon names, and emits only those (plus `ALWAYS_INCLUDE`) into
+`assets/icons/mdi/`, which `build.rs` embeds. Run the script after cloning,
+before the first build. Fonts are tracked; both icon directories are ignored.

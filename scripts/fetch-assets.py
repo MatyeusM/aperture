@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Vendor Aperture's fonts and the curated Material Design Icons set.
+"""Vendor Aperture's fonts and generate its Material Design Icons.
 
 This is the only script that downloads assets. The build never touches the
-network; run this deliberately, review the diff, and commit the result.
+network; run this deliberately after cloning or after changing an icon name.
+
+Every MDI glyph is extracted to a local cache, then only the names found in
+Rust/QML sources (plus ALWAYS_INCLUDE) are emitted into assets/icons/mdi. The
+build embeds only that small, tree-shaken set.
 
 Usage:
     python3 scripts/fetch-assets.py
@@ -20,7 +24,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ICON_DIR = ROOT / "assets" / "icons" / "mdi"
+ALL_ICON_DIR = ROOT / "assets" / "icons" / "mdi-all"
 FONT_DIR = ROOT / "assets" / "fonts" / "rajdhani"
+SOURCE_DIRS = (ROOT / "crates", ROOT / "qml")
 
 MDI_VERSION = "7.4.47"
 MDI_TARBALL = f"https://registry.npmjs.org/@mdi/js/-/js-{MDI_VERSION}.tgz"
@@ -29,9 +35,9 @@ MDI_LICENSE = f"https://cdn.jsdelivr.net/npm/@mdi/js@{MDI_VERSION}/LICENSE"
 RAJDHANI_BASE = "https://github.com/google/fonts/raw/main/ofl/rajdhani"
 RAJDHANI_WEIGHTS = ("Regular", "Medium", "SemiBold", "Bold")
 
-# Keep this list small and intentional. Every name is validated below, so a
-# typo fails the script instead of producing a broken QML image.
-ICONS = [
+# Safety net for names that are built dynamically and would not be found by
+# the source scan below. Every name is validated, so a typo fails loudly.
+ALWAYS_INCLUDE = [
     # navigation and chrome
     "arrow-down",
     "arrow-left",
@@ -301,6 +307,29 @@ def parse_mdi(source: str) -> dict[str, str]:
     return paths
 
 
+def source_text() -> str:
+    """All Rust/QML source text, used to discover icon names in literals."""
+    chunks = []
+    for directory in SOURCE_DIRS:
+        for path in directory.rglob("*"):
+            if path.is_file() and path.suffix in {".rs", ".qml"}:
+                chunks.append(path.read_text(encoding="utf-8", errors="ignore"))
+    return "\n".join(chunks)
+
+
+def used_icon_names(available: set[str]) -> set[str]:
+    tokens = set(re.findall(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", source_text()))
+    return (tokens & available) | set(ALWAYS_INCLUDE)
+
+
+def write_svg(path: Path, data: str) -> None:
+    path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        f'<path d="{data}"/></svg>\n',
+        encoding="utf-8",
+    )
+
+
 def vendor_icons() -> None:
     print(f"Downloading Material Design Icons {MDI_VERSION}…")
     archive = tarfile.open(fileobj=io.BytesIO(fetch(MDI_TARBALL)), mode="r:gz")
@@ -312,23 +341,27 @@ def vendor_icons() -> None:
     finally:
         archive.close()
 
-    missing = [name for name in ICONS if name not in paths]
+    missing = [name for name in ALWAYS_INCLUDE if name not in paths]
     if missing:
         raise SystemExit(
             "Unknown MDI icon(s): " + ", ".join(sorted(missing)) +
-            "\nAdd a valid name to ICONS or remove the typo."
+            "\nAdd a valid name to ALWAYS_INCLUDE or remove the typo."
         )
 
+    # Cache every glyph locally; nothing here is embedded by the build.
+    ALL_ICON_DIR.mkdir(parents=True, exist_ok=True)
+    for old in ALL_ICON_DIR.glob("*.svg"):
+        old.unlink()
+    for name, data in paths.items():
+        write_svg(ALL_ICON_DIR / f"{name}.svg", data)
+
+    # Tree-shake: only names referenced by the source are embedded.
+    selected = used_icon_names(set(paths))
     ICON_DIR.mkdir(parents=True, exist_ok=True)
     for old in ICON_DIR.glob("*.svg"):
         old.unlink()
-
-    for name in ICONS:
-        svg = (
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-            f'<path d="{paths[name]}"/></svg>\n'
-        )
-        (ICON_DIR / f"{name}.svg").write_text(svg, encoding="utf-8")
+    for name in selected:
+        write_svg(ICON_DIR / f"{name}.svg", paths[name])
 
     (ICON_DIR / "LICENSE").write_bytes(fetch(MDI_LICENSE))
     (ICON_DIR / "SOURCE.md").write_text(
@@ -336,12 +369,13 @@ def vendor_icons() -> None:
         f"- Source: https://github.com/Templarian/MaterialDesign\n"
         f"- Package: `@mdi/js` {MDI_VERSION}\n"
         "- License: Pictogrammers Free License (see `LICENSE`)\n"
-        f"- Vendored icons: {len(ICONS)} curated SVGs\n\n"
-        "Regenerate with `python3 scripts/fetch-assets.py`. Add new names to\n"
-        "`ICONS` in that script; the generated SVGs are git-ignored.\n",
+        f"- Full cache: {len(paths)} glyphs in `assets/icons/mdi-all/`\n"
+        f"- Embedded icons: {len(selected)} (source scan + ALWAYS_INCLUDE)\n\n"
+        "Regenerate with `python3 scripts/fetch-assets.py`. Both icon\n"
+        "directories are git-ignored.\n",
         encoding="utf-8",
     )
-    print(f"  {len(ICONS)} icons -> {ICON_DIR.relative_to(ROOT)}")
+    print(f"  {len(paths)} glyphs cached; {len(selected)} used -> {ICON_DIR.relative_to(ROOT)}")
 
 
 def vendor_fonts() -> None:

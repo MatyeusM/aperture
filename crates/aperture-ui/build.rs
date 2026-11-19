@@ -73,7 +73,7 @@ fn collect_qml(dir: &Path, files: &mut Vec<QmlFile>, singletons: &mut Vec<QmlFil
 
 fn collect_assets() -> Vec<QResourceFile> {
     let mut files = Vec::new();
-    for root in ["../../assets/fonts", "../../assets/icons"] {
+    for root in ["../../assets/fonts", "../../assets/icons/mdi"] {
         collect(Path::new(root), &mut files);
     }
     files

@@ -95,9 +95,11 @@ QML  ──►  cxx-qt bridge (crates/aperture-ui/src)  ──►  aperture-core
     natively. RAR uses `7z`/`unrar` if present; missing tools produce a friendly,
     actionable message, not a crash.
 13. **Generated assets only.** The build must not fetch fonts or icons at
-    compile time. Fonts are tracked in `assets/fonts/`; MDI SVGs are generated
-    from `@mdi/js` by `scripts/fetch-assets.py` and are git-ignored. Run that
-    script once after cloning, and commit only changes to the generator.
+    compile time. Fonts are tracked in `assets/fonts/`. `scripts/fetch-assets.py`
+    caches every glyph from `@mdi/js` into the git-ignored
+    `assets/icons/mdi-all/`, then emits only the names found in Rust/QML source
+    into `assets/icons/mdi/` for the build to embed. Both directories are
+    ignored; run the script after cloning and commit only generator changes.
 14. **No Linux icon theme, with one exception.** Files, folders, places, devices,
     and UI use the curated MDI set. Only a `.desktop` file may show the icon its
     `Icon=` value names; resolve it in `desktop.rs`, never by asking Qt for a
