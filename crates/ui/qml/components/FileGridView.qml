@@ -16,7 +16,9 @@ GridView {
     activeFocusOnTab: true
     currentIndex: -1
     cellWidth: (root.controller ? root.controller.iconSize : 96) + 72
-    cellHeight: (root.controller ? root.controller.iconSize : 96) + 58
+    // Reserve two full text lines for every name so one- and two-line names
+    // never shift the icon or the size label between cells.
+    cellHeight: (root.controller ? root.controller.iconSize : 96) + 88
 
     function move(delta) {
         var count = root.count;
@@ -89,19 +91,21 @@ GridView {
             border.color: Theme.focus
         }
 
-        contentItem: ColumnLayout {
+        contentItem: Item {
             anchors.fill: parent
-            anchors.margins: Theme.spaceSm
-            spacing: Theme.spaceXs
 
             Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+                id: thumbnail
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.top
+                anchors.topMargin: Theme.spaceXs
+                width: root.controller ? root.controller.iconSize : 96
+                height: width
 
                 Image {
                     id: preview
                     anchors.centerIn: parent
-                    width: Math.min(root.controller ? root.controller.iconSize : 96, parent.width)
+                    width: Math.min(parent.width, thumbnail.width)
                     height: width
                     source: cell.isImage && !cell.webp ? Paths.url(cell.path) : ""
                     sourceSize.width: width * 2
@@ -117,31 +121,44 @@ GridView {
                     visible: !preview.visible
                     name: Icons.outline(cell.iconName)
                     source: cell.customIcon
-                    size: preview.width > 0 ? Math.round(preview.width * 0.72) : 64
+                    size: Math.round(thumbnail.width * 0.72)
                     tint: Theme.text
                 }
             }
 
             Text {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: Theme.spaceSm
+                anchors.rightMargin: Theme.spaceSm
+                anchors.top: thumbnail.bottom
+                anchors.topMargin: Theme.spaceXs
+                height: 48
                 text: cell.name
                 color: Theme.text
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBase
                 font.weight: Font.Medium
                 horizontalAlignment: Text.AlignHCenter
-                elide: Text.ElideRight
+                verticalAlignment: Text.AlignTop
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
-                Layout.fillWidth: true
             }
 
             Text {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: Theme.spaceSm
+                anchors.rightMargin: Theme.spaceSm
+                anchors.top: thumbnail.bottom
+                anchors.topMargin: 52
+                height: 22
                 text: cell.isDir ? "" : cell.sizeLabel
                 color: Theme.textMuted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBase
                 horizontalAlignment: Text.AlignHCenter
-                Layout.fillWidth: true
+                verticalAlignment: Text.AlignTop
             }
         }
 
