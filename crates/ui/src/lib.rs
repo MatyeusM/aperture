@@ -1,4 +1,8 @@
-//! Aperture's Qt entry point.
+//! Aperture's Qt/QML visual layer.
+//!
+//! This crate owns the cxx-qt bridge objects, the QML module, and the embedded
+//! assets. It contains no application boot logic; `apps/aperture` wires it to
+//! the settings, theme, and system information from `aperture-core`.
 
 mod app;
 mod app_actions;
@@ -16,7 +20,7 @@ mod image_copy;
 mod image_viewer;
 mod places_model;
 mod qml_debug;
-mod runtime;
+pub mod runtime;
 mod shared;
 mod tabs_model;
 mod tabs_state;
@@ -25,9 +29,10 @@ mod variant;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
-fn main() {
-    runtime::init();
-
+/// Start the Qt event loop and load the QML scene.
+///
+/// `runtime::init` must have been called by the application first.
+pub fn run() {
     let mut app = QGuiApplication::new();
     if let Some(app) = app.as_mut() {
         app.set_application_name(&QString::from("Aperture"));
@@ -53,6 +58,7 @@ fn main() {
             })
             .release();
     }
+
     let mut messages = QString::default();
     qml_debug::qml_debug::install_message_handler(&mut messages);
     if let Some(engine) = engine.as_mut() {
@@ -63,5 +69,6 @@ fn main() {
     if !captured.is_empty() {
         eprintln!("Aperture: Qt messages during QML load:\n{captured}");
     }
+
     let _code = app.pin_mut().exec();
 }

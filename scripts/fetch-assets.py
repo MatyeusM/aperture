@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ICON_DIR = ROOT / "assets" / "icons" / "mdi"
 ALL_ICON_DIR = ROOT / "assets" / "icons" / "mdi-all"
 FONT_DIR = ROOT / "assets" / "fonts" / "rajdhani"
-SOURCE_DIRS = (ROOT / "crates", ROOT / "qml")
+SOURCE_DIRS = (ROOT / "apps", ROOT / "crates", ROOT / "qml")
 
 MDI_VERSION = "7.4.47"
 MDI_TARBALL = f"https://registry.npmjs.org/@mdi/js/-/js-{MDI_VERSION}.tgz"

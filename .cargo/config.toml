@@ -1,5 +1,5 @@
 [alias]
-dev = "run -p aperture-ui"
+dev = "run -p aperture"
 test-all = "test --workspace"
 check-all = "check --workspace --all-targets"
 lint = "clippy --workspace --all-targets -- -D warnings"

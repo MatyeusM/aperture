@@ -36,8 +36,8 @@ Verified:
 cargo check-all
 cargo lint
 cargo test-all   # 71 tests
-cargo build --release -p aperture-ui   # 7.6 MB binary (Qt linked dynamically)
-cargo run -p aperture-ui
+./scripts/install-local.sh   # release build -> ~/.local/bin/aperture (7.6 MB)
+cargo dev                    # = cargo run -p aperture
 ```
 
 The app was launched without a virtual/hidden Qt platform and produced no QML
@@ -79,7 +79,9 @@ have only been polished in spots. Do not treat the current appearance as final:
 
 ## Commits
 
-- `98675e5` — initial v1 interface and archive/image support
+- `98675e5` — initial v1 interface and archive/image support (further commits
+  are listed with `git log`; the workspace was later split into
+  `apps/aperture`, `crates/core`, and `crates/ui`)
 - `216d9e8` — generate (do not track) MDI SVGs
 - `704088c` — tree-shake generated icons from source usage
 - `b22efad` — trim the icon safety net to source detection

@@ -9,7 +9,7 @@ run:
     cargo dev
 
 build:
-    cargo build -p aperture-ui
+    cargo build -p aperture
 
 test:
     cargo test-all

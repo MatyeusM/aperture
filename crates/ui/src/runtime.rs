@@ -12,12 +12,11 @@ static SYSTEM: OnceLock<SystemInfo> = OnceLock::new();
 static SETTINGS: OnceLock<Arc<Mutex<Settings>>> = OnceLock::new();
 static THEME: OnceLock<Arc<Mutex<Theme>>> = OnceLock::new();
 
-/// Load settings and the theme once, before Qt starts.
-pub fn init() {
-    let system = aperture_core::system::detect();
-    let settings = Settings::load(&system);
-    let theme = Theme::load().ok().flatten().unwrap_or_else(Theme::builtin);
-
+/// Install the process-wide state before Qt starts.
+///
+/// The application crate decides how settings, theme, and system information
+/// are produced; the UI only stores them and hands them to the bridge objects.
+pub fn init(system: SystemInfo, settings: Settings, theme: Theme) {
     let _ = SYSTEM.set(system);
     let _ = SETTINGS.set(Arc::new(Mutex::new(settings)));
     let _ = THEME.set(Arc::new(Mutex::new(theme)));

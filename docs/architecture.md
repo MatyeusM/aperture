@@ -2,16 +2,20 @@
 
 ## Shape
 
-Aperture is three layers with one direction of control:
+`apps/aperture` is the shipped binary. It detects the system, loads settings
+and theme through `aperture-core`, hands them to `aperture-ui`, and starts the
+Qt loop. It contains no file-manager logic of its own.
+
+The layers below have one direction of control:
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ QML (crates/aperture-ui/qml)                                │
+│ QML (crates/ui/qml)                                │
 │  views, keyboard map, focus, dialogs, theme                 │
 └───────────────┬─────────────────────────────────────────────┘
                 │ properties, invokables, list-model roles
 ┌───────────────▼─────────────────────────────────────────────┐
-│ cxx-qt bridge (crates/aperture-ui/src)                      │
+│ cxx-qt bridge (crates/ui/src)                      │
 │  AppController, SystemInfo, PlacesModel, FileListModel,     │
 │  ArchiveModel; Qt-thread marshalling                         │
 └───────────────┬─────────────────────────────────────────────┘

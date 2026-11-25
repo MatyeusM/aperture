@@ -22,10 +22,10 @@ the window entirely (0×0). Use the real session and `grim`/`hyprctl`.
 ## Layering (do not break this)
 
 ```
-QML  ──►  cxx-qt bridge (crates/aperture-ui/src)  ──►  aperture-core
+QML  ──►  cxx-qt bridge (crates/ui/src)  ──►  aperture-core
 ```
 
-- `crates/aperture-core` is pure Rust and must not depend on Qt or cxx-qt.
+- `crates/core` is pure Rust and must not depend on Qt or cxx-qt.
 - QML never calls `std::fs`, `std::process`, or archive libraries directly.
 - The bridge translates Qt types to core types, runs slow work on a worker
   thread, and updates models/properties only on the Qt thread.
@@ -35,16 +35,16 @@ QML  ──►  cxx-qt bridge (crates/aperture-ui/src)  ──►  aperture-core
 
 | Area | Path |
 | --- | --- |
-| filesystem listing, sorting, file ops | `crates/aperture-core/src/{listing,sort,ops,entry}.rs` |
-| system/compositor detection, places | `crates/aperture-core/src/{system,places}.rs` |
-| mounted drives for the sidebar | `crates/aperture-core/src/devices.rs` |
-| `.desktop` parsing and icon resolution | `crates/aperture-core/src/desktop.rs` |
-| archive detection, listing, extraction | `crates/aperture-core/src/archive/` |
-| image metadata and image directory lists | `crates/aperture-core/src/image.rs` |
-| persisted settings | `crates/aperture-core/src/settings.rs` |
-| QAbstractListModels and app controller | `crates/aperture-ui/src/` |
-| QML module and screens | `crates/aperture-ui/qml/` |
-| design tokens and visual rules | `crates/aperture-ui/qml/Theme.qml`, `docs/design.md` |
+| filesystem listing, sorting, file ops | `crates/core/src/{listing,sort,ops,entry}.rs` |
+| system/compositor detection, places | `crates/core/src/{system,places}.rs` |
+| mounted drives for the sidebar | `crates/core/src/devices.rs` |
+| `.desktop` parsing and icon resolution | `crates/core/src/desktop.rs` |
+| archive detection, listing, extraction | `crates/core/src/archive/` |
+| image metadata and image directory lists | `crates/core/src/image.rs` |
+| persisted settings | `crates/core/src/settings.rs` |
+| QAbstractListModels and app controller | `crates/ui/src/` |
+| QML module and screens | `crates/ui/qml/` |
+| design tokens and visual rules | `crates/ui/qml/Theme.qml`, `docs/design.md` |
 | vendored assets | `assets/` |
 | desktop entry and app icon | `packaging/` |
 
@@ -124,7 +124,7 @@ QML  ──►  cxx-qt bridge (crates/aperture-ui/src)  ──►  aperture-core
   `CxxQtBuilder::new_qml_module(QmlModule::new("Aperture")...)`; do not introduce
   CMake.
 - Every Rust file with a `#[cxx_qt::bridge]` must be listed in
-  `crates/aperture-ui/build.rs` via `.files([...])`.
+  `crates/ui/build.rs` via `.files([...])`.
 - QML files are registered with `QmlFile`; `Theme.qml` and `Icons.qml` are
   singletons. Any new uppercase QML file in the module becomes a component.
 - Resource paths are rooted at `qrc:/assets/...` (see `build.rs`).
