@@ -47,8 +47,12 @@ Item {
 
     implicitHeight: 30
 
-    RowLayout {
-        anchors.fill: parent
+    // Plain Rows pack to their implicit widths; RowLayout spreads children
+    // across the available toolbar space, which left huge gaps.
+    Row {
+        id: crumbRow
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
         visible: !root.editing
         spacing: 0
         clip: true
@@ -56,9 +60,9 @@ Item {
         Repeater {
             model: root.crumbs
 
-            delegate: RowLayout {
+            delegate: Row {
                 property var crumb: modelData
-                spacing: 0
+                spacing: 2
 
                 Text {
                     visible: index > 0
@@ -66,8 +70,7 @@ Item {
                     color: Theme.textMuted
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontLg
-                    Layout.leftMargin: 2
-                    Layout.rightMargin: 2
+                    anchors.verticalCenter: parent.verticalCenter
                 }
 
                 Button {
