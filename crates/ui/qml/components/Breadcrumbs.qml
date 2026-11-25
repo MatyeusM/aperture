@@ -69,7 +69,8 @@ Item {
                     text: "›"
                     color: Theme.textMuted
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontLg
+                    font.pixelSize: Theme.fontXl
+                    font.weight: Font.DemiBold
                     anchors.verticalCenter: parent.verticalCenter
                 }
 
@@ -80,7 +81,7 @@ Item {
                     padding: 4
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBase
-                    font.weight: index === root.crumbs.length - 1 ? Font.DemiBold : Font.Medium
+                    font.weight: Font.DemiBold
                     palette.buttonText: index === root.crumbs.length - 1 ? Theme.accent : Theme.text
                     Accessible.name: qsTr("Go to %1").arg(crumb.path)
                     onClicked: {

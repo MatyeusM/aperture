@@ -13,7 +13,12 @@ RowLayout {
     signal requestProperties()
 
     height: 46
-    spacing: 2
+    spacing: Theme.spaceMd
+
+    // Match the title bar's left inset so the first control lines up with
+    // the brand square above it.
+    Layout.leftMargin: Theme.spaceMd
+    Layout.rightMargin: Theme.spaceSm
 
     function focusPath() {
         crumbs.edit();
