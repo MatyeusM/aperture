@@ -20,6 +20,7 @@ __pycache__/
 # the first build; only the generator is tracked in git.
 /assets/icons/mdi/*
 /assets/icons/mdi-all/
+/crates/ui/qml/IconMetrics.qml
 
 # Local runtime state and scratch captures
 /.cache/

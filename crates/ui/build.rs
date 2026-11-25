@@ -63,7 +63,10 @@ fn collect_qml(dir: &Path, files: &mut Vec<QmlFile>, singletons: &mut Vec<QmlFil
         }
         let name = path.file_name().unwrap().to_string_lossy();
         println!("cargo::rerun-if-changed={}", path.display());
-        if matches!(name.as_ref(), "Theme.qml" | "Icons.qml" | "Paths.qml") {
+        if matches!(
+            name.as_ref(),
+            "Theme.qml" | "Icons.qml" | "Paths.qml" | "IconMetrics.qml"
+        ) {
             singletons.push(QmlFile::from(path).singleton(true));
         } else {
             files.push(QmlFile::from(path));
