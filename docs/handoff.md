@@ -62,6 +62,14 @@ have only been polished in spots. Do not treat the current appearance as final:
 - Window chrome for stacking desktops (title bar, controls, resize handles)
   needs a real design pass; only tiling-WM behavior has been observed.
 
+## Open question — image thumbnails in the icons view
+
+The user is **considering removing file previews** (e.g. PNG/WebP thumbnails
+in the icons view) because they feel the previews do not add much. No decision
+yet: they want to keep using the app for a while first. Do not remove them
+without a follow-up; if they go, `FileGridCell.qml`'s `Image` preview path and
+the WebP preview conversion usage should be revisited together.
+
 ## Functional gaps still open
 
 - Viewer tabs keep the path of the image that opened them; after
