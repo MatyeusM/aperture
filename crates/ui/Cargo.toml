@@ -8,11 +8,11 @@ authors.workspace = true
 description.workspace = true
 
 [dependencies]
-aperture-core = { path = "../core" }
-cxx.workspace = true
-cxx-qt.workspace = true
-cxx-qt-lib.workspace = true
+aperture-core.workspace = true
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml", "qt_quickcontrols"] }
 
 [build-dependencies]
-cxx-qt-build.workspace = true
+cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }
 qt-build-utils = "0.10"

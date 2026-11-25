@@ -11,32 +11,12 @@ license = "MIT"
 authors = ["Aperture contributors"]
 description = "A keyboard-first file manager, archive browser, and image viewer"
 
+# Only the workspace's internal path dependencies live here, so no member
+# needs a relative `../` path. Everything else belongs to the single crate
+# that uses it.
 [workspace.dependencies]
-cxx = "1"
-cxx-qt = "0.10"
-cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml", "qt_quickcontrols"] }
-cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }
-
-thiserror = "2"
-serde = { version = "1", features = ["derive"] }
-toml = "1"
-dirs = "7"
-natord = "1"
-mime_guess = "2"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-imagesize = "0.15"
-png = "0.17"
-webp = "0.3"
-trash = "5"
-open = "5"
-zip = { version = "9", default-features = false, features = ["aes-crypto", "bzip2", "deflate", "lzma", "time", "xz", "zstd"] }
-tar = "0.4"
-flate2 = "1"
-xz2 = "0.1"
-bzip2 = "0.6"
-zstd = "0.14"
-sevenz-rust2 = { version = "0.24", default-features = false, features = ["aes256", "bzip2", "ppmd", "util"] }
-sysinfo = { version = "0.40", default-features = false, features = ["disk"] }
+aperture-core = { path = "crates/core" }
+aperture-ui = { path = "crates/ui" }
 
 [profile.dev]
 opt-level = 1
