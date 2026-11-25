@@ -41,16 +41,6 @@ Rectangle {
 
         Item { Layout.fillWidth: true }
 
-        Text {
-            visible: !TabsModel.hasViewers
-            text: root.controller ? root.controller.displayPath : ""
-            color: Theme.textMuted
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontBase
-            elide: Text.ElideRight
-            Layout.maximumWidth: 320
-        }
-
         RowLayout {
             visible: !root.tiling
             spacing: 0

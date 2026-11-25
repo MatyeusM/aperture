@@ -72,6 +72,9 @@ Item {
                     font.pixelSize: Theme.fontXl
                     font.weight: Font.DemiBold
                     anchors.verticalCenter: parent.verticalCenter
+                    // The glyph sits low in Rajdhani's line box; lift it to
+                    // optically match the center of the crumb labels.
+                    anchors.verticalCenterOffset: -2
                 }
 
                 Button {
