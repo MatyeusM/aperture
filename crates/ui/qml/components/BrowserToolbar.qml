@@ -47,6 +47,7 @@ RowLayout {
 
     Breadcrumbs {
         id: crumbs
+        height: 30
         Layout.fillWidth: true
         Layout.minimumWidth: 80
         controller: root.controller

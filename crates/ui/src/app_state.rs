@@ -18,6 +18,8 @@ pub struct AppControllerRust {
     pub(crate) filter: String,
     pub(crate) options: ListingOptions,
     pub(crate) generation: Arc<AtomicU64>,
+    /// Generation for which the previous directory's rows were removed.
+    pub(crate) cleared_generation: u64,
 
     pub(crate) path: QString,
     pub(crate) display_path: QString,
@@ -76,6 +78,7 @@ impl Default for AppControllerRust {
             filter: String::new(),
             options,
             generation: Arc::new(AtomicU64::new(0)),
+            cleared_generation: 0,
             path: QString::from(current.to_string_lossy().as_ref()),
             display_path: QString::from(display_path(&current, &system.home_dir)),
             home_path: QString::from(system.home_dir.to_string_lossy().as_ref()),

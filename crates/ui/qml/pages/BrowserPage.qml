@@ -61,7 +61,9 @@ Item {
             height: 2
             color: Theme.border
             clip: true
-            visible: root.controller && root.controller.loading
+            // Reserve the row at all times. Toggling `visible` would resize
+            // the layout and make the whole page jitter on every navigation.
+            opacity: root.controller && root.controller.loading ? 1 : 0
 
             Rectangle {
                 width: parent.width / 3

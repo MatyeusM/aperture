@@ -58,14 +58,17 @@ Item {
         clip: true
 
         Repeater {
-            model: root.crumbs
+            // Constant model: delegates stay alive across navigation, so only
+            // their bindings update instead of being destroyed and recreated.
+            model: 10
 
             delegate: Row {
-                property var crumb: modelData
+                property var crumb: index < root.crumbs.length ? root.crumbs[index] : null
+                visible: crumb !== null
                 spacing: 2
 
                 Text {
-                    visible: index > 0
+                    visible: index > 0 && crumb !== null
                     text: "›"
                     color: Theme.textMuted
                     font.family: Theme.fontFamily
@@ -79,16 +82,16 @@ Item {
 
                 Button {
                     id: crumbButton
-                    text: crumb.label
+                    text: crumb ? crumb.label : ""
                     flat: true
                     padding: 4
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBase
                     font.weight: Font.DemiBold
                     palette.buttonText: index === root.crumbs.length - 1 ? Theme.accent : Theme.text
-                    Accessible.name: qsTr("Go to %1").arg(crumb.path)
+                    Accessible.name: crumb ? qsTr("Go to %1").arg(crumb.path) : ""
                     onClicked: {
-                        if (root.controller)
+                        if (root.controller && crumb)
                             root.controller.navigate(crumb.path);
                     }
                     background: Rectangle {

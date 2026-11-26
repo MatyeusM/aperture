@@ -10,13 +10,42 @@ use cxx_qt_lib::QString;
 use crate::app::qobject::AppController;
 use crate::shared::{sort_key_from_index, update_settings};
 
+/// Compare paths without touching the filesystem. Collapses redundant
+/// separators and `.` components so clicking the current place is a no-op.
+fn lexical_path(text: &str) -> PathBuf {
+    let absolute = text.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in text.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            value => parts.push(value),
+        }
+    }
+    let mut result = if absolute {
+        PathBuf::from("/")
+    } else {
+        PathBuf::new()
+    };
+    for part in parts {
+        result.push(part);
+    }
+    result
+}
+
 impl AppController {
     pub fn navigate(self: Pin<&mut Self>, path: QString) {
         let text = path.to_string();
         if text.trim().is_empty() {
             return;
         }
-        self.start_load(PathBuf::from(text), true);
+        let requested = lexical_path(&text);
+        if requested == self.current {
+            return;
+        }
+        self.start_load(requested, true);
     }
 
     pub fn go_back(mut self: Pin<&mut Self>) {
@@ -41,6 +70,9 @@ impl AppController {
         let Some(parent) = self.current.parent().map(Path::to_path_buf) else {
             return;
         };
+        if parent == self.current {
+            return;
+        }
         self.start_load(parent, true);
     }
 

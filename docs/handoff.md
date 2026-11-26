@@ -70,6 +70,16 @@ yet: they want to keep using the app for a while first. Do not remove them
 without a follow-up; if they go, `FileGridCell.qml`'s `Image` preview path and
 the WebP preview conversion usage should be revisited together.
 
+## Known visual artifact — grey line under the toolbar
+
+On folder change a 1–2 px line sweeps left-to-right between the toolbar and
+the content. This is the indeterminate loading bar in `BrowserPage.qml`: a
+full-width track colored `Theme.border` with a moving accent third. It is not
+a layout bug — the row is intentionally kept at a fixed 2 px height and only
+its opacity changes. If it stays distracting, remove the track `Rectangle`
+(or make it transparent) and keep only a subtle accent, or drop the
+indeterminate animation entirely.
+
 ## Functional gaps still open
 
 - Viewer tabs keep the path of the image that opened them; after

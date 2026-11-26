@@ -50,18 +50,9 @@ impl AppController {
             (token, options, can_back, can_forward, can_up)
         };
 
-        unsafe {
-            self.as_mut().begin_reset_model();
-        }
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.entries.clear();
-            rust.visible.clear();
-            rust.hidden_count = 0;
-        }
-        unsafe {
-            self.as_mut().end_reset_model();
-        }
+        // Keep the current rows until the first batch of the new directory
+        // arrives. `apply_batch` removes them in one go, so the view does not
+        // flash empty when navigation starts.
 
         let home = runtime::system().home_dir.clone();
         self.as_mut()

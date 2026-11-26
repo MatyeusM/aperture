@@ -1,6 +1,7 @@
 //! Model roles and batch application for the browser listing.
 
 use core::pin::Pin;
+use std::sync::atomic::Ordering;
 
 use aperture_core::entry::{FileEntry, FileKind, format_modified, human_size};
 use aperture_core::sort::{SortKey, sort_entries};
@@ -40,22 +41,65 @@ impl AppController {
         ascending: bool,
     ) {
         let filtered = !self.filter.is_empty();
+        let generation = self.generation.load(Ordering::SeqCst);
+
+        // Streamed batches may arrive before the old directory is cleared.
+        // Remove its rows once, right before the first new batch is inserted,
+        // so the content area never flashes empty.
+        if !done && !filtered && self.cleared_generation != generation {
+            let old = self.visible.len() as i32;
+            if old > 0 {
+                unsafe {
+                    self.as_mut()
+                        .begin_remove_rows(&QModelIndex::default(), 0, old - 1);
+                }
+            }
+            {
+                let mut rust = self.as_mut().rust_mut();
+                rust.entries.clear();
+                rust.visible.clear();
+                rust.cleared_generation = generation;
+            }
+            if old > 0 {
+                unsafe {
+                    self.as_mut().end_remove_rows();
+                }
+            }
+        }
 
         if done || filtered {
-            let (count, summary) = {
+            self.as_mut().rust_mut().cleared_generation = generation;
+            let before = self.visible.len() as i32;
+            unsafe {
+                if before > 0 {
+                    self.as_mut()
+                        .begin_remove_rows(&QModelIndex::default(), 0, before - 1);
+                }
+            }
+            {
                 let mut rust = self.as_mut().rust_mut();
+                rust.entries.clear();
                 rust.entries.extend(entries);
                 rust.hidden_count = hidden as i32;
                 if done {
                     sort_entries(&mut rust.entries, sort, ascending);
                 }
                 rust.rebuild_visible();
-                (rust.visible.len() as i32, rust.summary_text())
-            };
-            unsafe {
-                self.as_mut().begin_reset_model();
-                self.as_mut().end_reset_model();
             }
+            unsafe {
+                if before > 0 {
+                    self.as_mut().end_remove_rows();
+                }
+            }
+            let count = self.visible.len() as i32;
+            if count > 0 {
+                unsafe {
+                    self.as_mut()
+                        .begin_insert_rows(&QModelIndex::default(), 0, count - 1);
+                    self.as_mut().end_insert_rows();
+                }
+            }
+            let summary = self.summary_text();
             self.as_mut().set_hidden_count(hidden as i32);
             self.as_mut().set_visible_count(count);
             self.as_mut().set_summary(QString::from(&summary));
