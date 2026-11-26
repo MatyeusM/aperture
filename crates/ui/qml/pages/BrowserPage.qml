@@ -13,6 +13,7 @@ Item {
     signal requestDelete(var paths, bool permanent)
     signal requestProperties()
     signal requestShortcuts()
+    signal requestEmptyTrash()
 
     property bool waiting: false
     property bool showLoadingBar: false
@@ -103,6 +104,7 @@ Item {
             Sidebar {
                 Layout.fillHeight: true
                 controller: root.controller
+                onRequestEmptyTrash: root.requestEmptyTrash()
             }
 
             Item {
@@ -305,6 +307,16 @@ Item {
 
     function paste() {
         root.controller.paste();
+    }
+
+    function trashSelection() {
+        if (selection.count && root.controller)
+            root.controller.trashPaths(selection.paths());
+    }
+
+    function deleteSelection() {
+        if (selection.count)
+            root.requestDelete(selection.paths(), true);
     }
 
     function showProperties() {

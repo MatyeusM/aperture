@@ -112,6 +112,10 @@ impl AppController {
         );
     }
 
+    pub fn empty_trash(self: Pin<&mut Self>) {
+        self.spawn_op(aperture_core::ops::empty_trash, Some("Trash emptied"), true);
+    }
+
     pub fn copy_path(self: Pin<&mut Self>, path: QString) {
         let text = path.to_string();
         let thread = self.qt_thread();

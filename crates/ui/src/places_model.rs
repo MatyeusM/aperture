@@ -31,6 +31,7 @@ pub mod qobject {
         #[qml_element]
         #[qml_singleton]
         #[qproperty(i32, count)]
+        #[qproperty(bool, trash_empty)]
         type PlacesModel = super::PlacesModelRust;
 
         #[qinvokable]
@@ -63,13 +64,15 @@ pub mod qobject {
         #[cxx_name = "endResetModel"]
         unsafe fn end_reset_model(self: Pin<&mut PlacesModel>);
     }
+
+    impl cxx_qt::Threading for PlacesModel {}
 }
 
 use core::pin::Pin;
 
 use aperture_core::Place;
 use aperture_core::places::places_for_usage;
-use cxx_qt::CxxQtType;
+use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
 
 use crate::runtime;
@@ -87,6 +90,7 @@ const ROLE_USAGE: i32 = 0x0206;
 pub struct PlacesModelRust {
     places: Vec<Place>,
     count: i32,
+    trash_empty: bool,
 }
 
 impl Default for PlacesModelRust {
@@ -95,6 +99,7 @@ impl Default for PlacesModelRust {
         Self {
             count: places.len() as i32,
             places,
+            trash_empty: true,
         }
     }
 }
@@ -119,6 +124,13 @@ impl qobject::PlacesModel {
         }
         let count = self.places.len() as i32;
         self.as_mut().set_count(count);
+
+        // Checking the trash can stat disks; keep it off the Qt thread.
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let empty = aperture_core::ops::trash_is_empty();
+            let _ = thread.queue(move |mut object| object.as_mut().set_trash_empty(empty));
+        });
     }
 
     pub fn record_use(mut self: Pin<&mut Self>, id: QString) {

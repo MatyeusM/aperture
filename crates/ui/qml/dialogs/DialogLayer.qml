@@ -16,6 +16,7 @@ Item {
     signal renameAccepted(string path, string name)
     signal deleteAccepted(var paths, bool permanent)
     signal passwordAccepted(string text)
+    signal emptyTrashAccepted()
 
     property string inputMode: ""
     property string inputPath: ""
@@ -62,6 +63,16 @@ Item {
         confirm.open();
     }
 
+    function emptyTrash() {
+        root.confirmPaths = [];
+        root.confirmMode = "empty";
+        confirm.heading = qsTr("Empty trash?");
+        confirm.message = qsTr("All items in the trash will be deleted permanently.");
+        confirm.actionLabel = qsTr("Empty trash");
+        confirm.destructive = true;
+        confirm.open();
+    }
+
     function properties() {
         if (root.controller)
             root.controller.showProperties(root.controller.path);
@@ -85,7 +96,13 @@ Item {
 
     ConfirmDialog {
         id: confirm
-        onConfirm: root.deleteAccepted(root.confirmPaths, root.confirmMode === "delete")
+        onConfirm: {
+            if (root.confirmMode === "empty")
+                root.emptyTrashAccepted();
+            else
+                root.deleteAccepted(root.confirmPaths, root.confirmMode === "delete");
+            confirm.accept();
+        }
     }
 
     PropertiesDialog {

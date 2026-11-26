@@ -110,7 +110,27 @@ pub fn places_for_with(
     xdg.sort_by_key(|place| Reverse(place.usage));
     places.extend(xdg);
 
+    if let Some(directory) = trash_directory() {
+        places.push(Place::new(
+            "trash",
+            "Trash",
+            directory.join("files"),
+            "trash-can-outline",
+            "trash",
+            "Trash folder",
+        ));
+    }
+
     places
+}
+
+/// XDG trash directory. Never stats it: an unready drive must not block the
+/// thread that builds the sidebar.
+pub fn trash_directory() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(dirs::data_dir)
+        .map(|base| base.join("Trash"))
 }
 
 fn xdg_places(system: &SystemInfo, dirs: &XdgDirs) -> Vec<Place> {
@@ -264,9 +284,8 @@ mod tests {
         assert!(
             places
                 .iter()
-                .all(|place| place.kind == "home" || place.kind == "xdg")
+                .all(|place| matches!(place.kind.as_str(), "home" | "xdg" | "trash"))
         );
-        assert!(!places.iter().any(|place| place.id == "trash"));
         assert!(!places.iter().any(|place| place.id == "root"));
     }
 
@@ -290,7 +309,8 @@ mod tests {
                 "desktop",
                 "pictures",
                 "music",
-                "videos"
+                "videos",
+                "trash"
             ]
         );
         assert_eq!(places[0].usage, 0);
@@ -312,7 +332,8 @@ mod tests {
                 "downloads",
                 "pictures",
                 "music",
-                "videos"
+                "videos",
+                "trash"
             ]
         );
     }

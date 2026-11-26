@@ -8,6 +8,8 @@ Item {
 
     property var controller: null
 
+    signal requestEmptyTrash()
+
     width: root.controller && root.controller.sidebarVisible ? Theme.sidebarWidth : 0
     clip: true
 
@@ -84,7 +86,9 @@ Item {
                     }
 
                     AppIcon {
-                        name: placeRow.iconName
+                        name: placeRow.placeId === "trash"
+                            ? (PlacesModel.trashEmpty ? "trash-can-outline" : "trash-can")
+                            : placeRow.iconName
                         size: 20
                         tint: placeRow.Accessible.selected ? Theme.accent : Theme.textMuted
                     }
@@ -105,6 +109,13 @@ Item {
                         return;
                     root.controller.navigate(placeRow.path);
                     PlacesModel.recordUse(placeRow.placeId);
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.RightButton
+                    enabled: placeRow.placeId === "trash"
+                    onClicked: trashMenu.popup()
                 }
             }
         }
@@ -224,6 +235,15 @@ Item {
                         root.controller.navigate(deviceRow.path);
                 }
             }
+        }
+    }
+
+    AppMenu {
+        id: trashMenu
+        MenuItem {
+            text: qsTr("Empty trash…")
+            enabled: !PlacesModel.trashEmpty
+            onTriggered: root.requestEmptyTrash()
         }
     }
 }

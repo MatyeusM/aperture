@@ -16,7 +16,10 @@ ApplicationWindow {
         : qsTr("Aperture — %1").arg(TabsModel.activeTitle)
     color: Theme.background
 
-    Component.onCompleted: DevicesModel.start()
+    Component.onCompleted: {
+        DevicesModel.start();
+        PlacesModel.refresh();
+    }
 
     FontLoader { source: "qrc:/assets/fonts/rajdhani/Rajdhani-Regular.ttf" }
     FontLoader { source: "qrc:/assets/fonts/rajdhani/Rajdhani-Medium.ttf" }
@@ -56,6 +59,7 @@ ApplicationWindow {
                 onRequestDelete: function(paths, permanent) { dialogs.remove(paths, permanent); }
                 onRequestProperties: dialogs.properties()
                 onRequestShortcuts: dialogs.shortcuts()
+                onRequestEmptyTrash: dialogs.emptyTrash()
             }
 
             ArchivePage {
@@ -96,6 +100,10 @@ ApplicationWindow {
                 browser.trashPaths(paths);
         }
         onPasswordAccepted: function(text) { archive.submitPassword(text); }
+        onEmptyTrashAccepted: {
+            browser.emptyTrash();
+            PlacesModel.refresh();
+        }
     }
 
     Connections {
@@ -146,6 +154,8 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Up"; enabled: TabsModel.activeKind === "browser"; onActivated: browser.goUp() }
     Shortcut { sequence: "Backspace"; enabled: TabsModel.activeKind === "browser"; onActivated: browser.goUp() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: TabsModel.activeKind === "browser"; onActivated: dialogs.newFolder() }
+    Shortcut { sequence: "Delete"; enabled: TabsModel.activeKind === "browser"; onActivated: browserPage.trashSelection() }
+    Shortcut { sequence: "Shift+Delete"; enabled: TabsModel.activeKind === "browser"; onActivated: browserPage.deleteSelection() }
     Shortcut { sequence: "Ctrl+R"; enabled: TabsModel.activeKind === "browser"; onActivated: browser.reload() }
     Shortcut { sequence: "F5"; enabled: TabsModel.activeKind === "browser"; onActivated: browser.reload() }
     Shortcut { sequence: "Ctrl+A"; enabled: TabsModel.activeKind === "browser"; onActivated: browserPage.selectAll() }

@@ -163,6 +163,9 @@ pub mod qobject {
         fn delete_paths(self: Pin<&mut Self>, paths: &QStringList);
 
         #[qinvokable]
+        fn empty_trash(self: Pin<&mut Self>);
+
+        #[qinvokable]
         fn copy_path(self: Pin<&mut Self>, path: QString);
 
         #[qinvokable]

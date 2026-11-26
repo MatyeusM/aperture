@@ -70,6 +70,20 @@ pub fn trash(paths: &[PathBuf]) -> Result<(), FsError> {
     }
 }
 
+/// Whether the trash has no items. Blocking; call from a worker.
+pub fn trash_is_empty() -> bool {
+    trash::os_limited::is_empty().unwrap_or(true)
+}
+
+/// Permanently remove everything in the trash.
+pub fn empty_trash() -> Result<(), FsError> {
+    let items = trash::os_limited::list().map_err(|error| FsError::message(error.to_string()))?;
+    if items.is_empty() {
+        return Ok(());
+    }
+    trash::os_limited::purge_all(items).map_err(|error| FsError::message(error.to_string()))
+}
+
 /// Permanently delete paths. Directories are removed recursively; symlinks
 /// are unlinked rather than followed.
 pub fn delete_permanent(paths: &[PathBuf]) -> Result<(), FsError> {
