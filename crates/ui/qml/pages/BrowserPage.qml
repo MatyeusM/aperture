@@ -15,6 +15,7 @@ Item {
     signal requestShortcuts()
 
     property bool waiting: false
+    property bool showLoadingBar: false
     property string selectedPath: selection.firstPath()
 
     SelectionState {
@@ -29,11 +30,14 @@ Item {
                 root.waiting = false;
                 return;
             }
-            if (root.controller.loading)
+            if (root.controller.loading) {
                 waitTimer.restart();
-            else {
+                loadingBarTimer.restart();
+            } else {
                 waitTimer.stop();
+                loadingBarTimer.stop();
                 root.waiting = false;
+                root.showLoadingBar = false;
             }
         }
     }
@@ -42,6 +46,14 @@ Item {
         id: waitTimer
         interval: 400
         onTriggered: root.waiting = root.controller && root.controller.loading
+    }
+
+    // Fast scans finish before the bar would appear, so ordinary navigation
+    // stays visually quiet. Slow volumes still show it after 300 ms.
+    Timer {
+        id: loadingBarTimer
+        interval: 300
+        onTriggered: root.showLoadingBar = root.controller && root.controller.loading
     }
 
     ColumnLayout {
@@ -63,7 +75,11 @@ Item {
             clip: true
             // Reserve the row at all times. Toggling `visible` would resize
             // the layout and make the whole page jitter on every navigation.
-            opacity: root.controller && root.controller.loading ? 1 : 0
+            opacity: root.showLoadingBar ? 1 : 0
+
+            Behavior on opacity {
+                NumberAnimation { duration: Theme.duration(Theme.fastMs) }
+            }
 
             Rectangle {
                 width: parent.width / 3
