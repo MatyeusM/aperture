@@ -24,9 +24,20 @@ RowLayout {
         crumbs.edit();
     }
 
+    function toggleFilter() {
+        root.filterExpanded = !root.filterExpanded;
+        if (root.filterExpanded)
+            filterField.forceActiveFocus();
+    }
+
+    function showSortMenu() {
+        sortMenu.popup();
+    }
+
     IconButton {
         iconName: "arrow-left"
         label: qsTr("Back")
+        pingOnClick: true
         enabled: root.controller && root.controller.canGoBack
         onClicked: root.controller.goBack()
     }
@@ -34,6 +45,7 @@ RowLayout {
     IconButton {
         iconName: "arrow-right"
         label: qsTr("Forward")
+        pingOnClick: true
         enabled: root.controller && root.controller.canGoForward
         onClicked: root.controller.goForward()
     }
@@ -41,6 +53,7 @@ RowLayout {
     IconButton {
         iconName: "arrow-up"
         label: qsTr("Parent folder")
+        pingOnClick: true
         enabled: root.controller && root.controller.canGoUp
         onClicked: root.controller.goUp()
     }
@@ -122,12 +135,14 @@ RowLayout {
     IconButton {
         iconName: "sort"
         label: qsTr("Sort")
+        pingOnClick: true
         onClicked: sortMenu.popup()
     }
 
     IconButton {
         iconName: "dots-vertical"
         label: qsTr("More")
+        focusOutline: true
         onClicked: moreMenu.popup()
     }
 

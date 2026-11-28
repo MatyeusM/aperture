@@ -292,6 +292,14 @@ Item {
         toolbar.focusPath();
     }
 
+    function toggleFilter() {
+        toolbar.toggleFilter();
+    }
+
+    function showSortMenu() {
+        toolbar.showSortMenu();
+    }
+
     function selectAll() {
         selection.selectAll();
     }

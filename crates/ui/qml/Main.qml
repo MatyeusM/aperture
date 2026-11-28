@@ -146,6 +146,8 @@ ApplicationWindow {
         }
     }
     Shortcut { sequence: "Ctrl+L"; onActivated: browserPage.focusPath() }
+    Shortcut { sequence: "Ctrl+F"; enabled: TabsModel.activeKind === "browser"; onActivated: browserPage.toggleFilter() }
+    Shortcut { sequence: "Ctrl+Shift+S"; enabled: TabsModel.activeKind === "browser"; onActivated: browserPage.showSortMenu() }
     Shortcut { sequence: "Ctrl+H"; enabled: TabsModel.activeKind === "browser"; onActivated: browser.toggleHidden() }
     Shortcut { sequence: "Ctrl+1"; enabled: TabsModel.activeKind === "browser"; onActivated: browser.chooseViewMode(0) }
     Shortcut { sequence: "Ctrl+2"; enabled: TabsModel.activeKind === "browser"; onActivated: browser.chooseViewMode(1) }
