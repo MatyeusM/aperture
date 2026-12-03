@@ -250,9 +250,10 @@ pub fn transfer(
 
     let mut created = Vec::new();
     for source in sources {
-        // Dropping an item back onto its own folder is a no-op. Without this,
-        // the collision naming would produce "item (2)" beside the original.
-        if source.parent() == Some(destination) || destination.starts_with(source) {
+        // Moving an item back onto its own folder is a no-op. Copying there is
+        // meaningful and keeps both files via the numbered name. A destination
+        // inside the source would recurse for copies, so always skip that.
+        if (move_items && source.parent() == Some(destination)) || destination.starts_with(source) {
             continue;
         }
         if !source.exists() {
@@ -377,15 +378,20 @@ mod tests {
     }
 
     #[test]
-    fn transfer_into_the_same_folder_is_a_no_op() {
+    fn same_folder_moves_are_no_ops_but_copies_keep_both() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("notes.txt");
         fs::write(&file, b"hello").unwrap();
 
-        let created = transfer(std::slice::from_ref(&file), dir.path(), true).unwrap();
-        assert!(created.is_empty());
+        let moved = transfer(std::slice::from_ref(&file), dir.path(), true).unwrap();
+        assert!(moved.is_empty());
         assert!(file.exists());
         assert!(!dir.path().join("notes (2).txt").exists());
+
+        let copied = transfer(std::slice::from_ref(&file), dir.path(), false).unwrap();
+        assert_eq!(copied, [dir.path().join("notes (2).txt")]);
+        assert!(file.exists());
+        assert!(copied[0].exists());
 
         let nested = dir.path().join("nested");
         fs::create_dir(&nested).unwrap();

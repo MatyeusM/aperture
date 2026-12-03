@@ -33,6 +33,7 @@ AppDialog {
         ["Ctrl+R / F5", qsTr("Refresh")],
         ["Ctrl+A", qsTr("Select all")],
         ["Ctrl+C / Ctrl+X / Ctrl+V", qsTr("Copy / cut / paste")],
+        ["Ctrl + drag", qsTr("Copy instead of move (hold during drag)")],
         ["Escape", qsTr("Close overlay or viewer tab")],
         ["?", qsTr("Show this dialog")],
         ["Viewer: Left / Right", qsTr("Previous / next image")],

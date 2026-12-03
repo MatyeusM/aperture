@@ -134,8 +134,8 @@ Item {
                     onExited: dropHighlight.visible = false
                     onDropped: function(drop) {
                         dropHighlight.visible = false;
-                        var action = drop.proposedAction === Qt.IgnoreAction
-                            ? Qt.CopyAction : drop.proposedAction;
+                        var internal = drop.getDataAsString("application/x-aperture-paths");
+                        var action = dropAction(drop);
                         drop.accept(action);
 
                         var fromArchive = drop.getDataAsString("application/x-aperture-archive");
@@ -145,9 +145,13 @@ Item {
                             root.archive.extractEntriesTo(fromArchive, entries, root.controller.path);
                             return;
                         }
-                        var internal = drop.getDataAsString("application/x-aperture-paths");
                         if (internal) {
-                            var moveItems = drop.getDataAsString("application/x-aperture-action") === "move";
+                            // The accepted action is authoritative: Ctrl can be
+                            // pressed or released during the drag. The custom
+                            // mime string is only a fallback for older sources.
+                            var moveItems = action === Qt.MoveAction;
+                            if (drop.proposedAction === Qt.IgnoreAction)
+                                moveItems = drop.getDataAsString("application/x-aperture-action") === "move";
                             root.controller.dropPaths(internal.split("\n").filter(Boolean), moveItems);
                         } else if (drop.urls.length) {
                             var paths = [];
@@ -157,10 +161,16 @@ Item {
                         }
                     }
 
+                    // External and archive drags always copy; internal drags
+                    // follow the proposed action, which Ctrl switches to Copy.
+                    function dropAction(event) {
+                        var internal = event.getDataAsString("application/x-aperture-paths");
+                        return internal && event.proposedAction !== Qt.IgnoreAction
+                            ? event.proposedAction : Qt.CopyAction;
+                    }
+
                     function acceptDrag(event) {
-                        var action = event.proposedAction === Qt.IgnoreAction
-                            ? Qt.CopyAction : event.proposedAction;
-                        event.accept(action);
+                        event.accept(dropAction(event));
                     }
                 }
 

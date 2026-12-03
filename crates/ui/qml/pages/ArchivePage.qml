@@ -128,10 +128,6 @@ Item {
                     required property string description
                     required property int index
 
-                    property bool dragPrepared: false
-                    property int hotX: 18
-                    property int hotY: 12
-
                     width: entries.width
                     height: 36
                     padding: 0
@@ -180,15 +176,14 @@ Item {
                         }
                     }
 
-                    DragPreview {
+                    Rectangle {
                         id: dragGhost
-                        paths: [entry.path]
-                        icons: [entry.iconName]
-                        visible: entry.dragPrepared
-                        z: 10
+                        width: 1
+                        height: 1
+                        visible: false
 
                         Drag.active: entryMouse.drag.active
-                        Drag.hotSpot: Qt.point(entry.hotX, entry.hotY)
+                        Drag.hotSpot: Qt.point(16, 16)
                         Drag.proposedAction: Qt.CopyAction
                         Drag.supportedActions: Qt.CopyAction
                         Drag.dragType: Drag.Automatic
@@ -208,12 +203,7 @@ Item {
                         onPressed: {
                             entry.forceActiveFocus();
                             entries.currentIndex = entry.index;
-                            dragPrepared = true;
-                            dragGhost.x = mouseX - entry.hotX;
-                            dragGhost.y = mouseY - entry.hotY;
                         }
-                        onReleased: entry.dragPrepared = false
-                        onCanceled: entry.dragPrepared = false
                         onDoubleClicked: root.model.openEntry(entry.path)
                     }
                     Keys.onReturnPressed: root.model.openEntry(entry.path)

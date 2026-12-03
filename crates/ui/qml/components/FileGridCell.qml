@@ -25,9 +25,9 @@ ItemDelegate {
     property var contextMenu: null
     property var view: null
 
-    property bool dragPrepared: false
-    property int hotX: 18
-    property int hotY: 14
+    property bool dragStarted: false
+    property bool pendingCtrlToggle: false
+    property bool copyDrag: false
 
     readonly property int cellWidth: (view && view.controller ? view.controller.iconSize : 96) + 72
     readonly property int visualSize: Math.round((view && view.controller ? view.controller.iconSize : 96) * 0.72)
@@ -124,24 +124,27 @@ ItemDelegate {
         }
     }
 
-    DragPreview {
+    Rectangle {
         id: dragGhost
-        paths: cell.selection ? cell.selection.paths() : []
-        icons: cell.selection ? cell.selection.icons() : []
-        visible: cell.dragPrepared
-        z: 10
+        width: 1
+        height: 1
+        visible: false
 
         Drag.active: cellMouse.drag.active
-        Drag.hotSpot: Qt.point(cell.hotX, cell.hotY)
-        Drag.proposedAction: (cellMouse.pressModifiers & Qt.ControlModifier)
-            ? Qt.CopyAction : Qt.MoveAction
+        Drag.hotSpot: Qt.point(16, 16)
+        Drag.proposedAction: cell.copyDrag ? Qt.CopyAction : Qt.MoveAction
         Drag.supportedActions: Qt.CopyAction | Qt.MoveAction
         Drag.dragType: Drag.Automatic
         Drag.mimeData: ({
             "text/uri-list": cell.selection ? cell.selection.uriText() : "",
             "application/x-aperture-paths": cell.selection ? cell.selection.pathsText() : "",
-            "application/x-aperture-action": (cellMouse.pressModifiers & Qt.ControlModifier) ? "copy" : "move"
+            "application/x-aperture-action": cell.copyDrag ? "copy" : "move"
         })
+
+        Drag.onActiveChanged: {
+            if (dragGhost.Drag.active)
+                cell.dragStarted = true;
+        }
     }
 
     MouseArea {
@@ -151,17 +154,18 @@ ItemDelegate {
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         drag.target: dragGhost
         drag.threshold: 8
-        property int pressModifiers: Qt.NoModifier
 
         onPressed: {
-            pressModifiers = mouse.modifiers;
             cell.forceActiveFocus();
             if (cell.view)
                 cell.view.currentIndex = cell.index;
             if (mouse.button === Qt.LeftButton) {
-                dragPrepared = true;
-                dragGhost.x = mouseX - cell.hotX;
-                dragGhost.y = mouseY - cell.hotY;
+                dragStarted = false;
+                copyDrag = !!(mouse.modifiers & Qt.ControlModifier);
+                pendingCtrlToggle = copyDrag && cell.selection
+                    && cell.selection.isSelected(cell.path);
+                if (!pendingCtrlToggle && cell.selection)
+                    cell.selection.click(cell.index, cell.path, mouse.modifiers);
             }
             if (mouse.button === Qt.RightButton) {
                 if (cell.selection && !cell.selection.isSelected(cell.path))
@@ -171,14 +175,20 @@ ItemDelegate {
                     cell.contextMenu.targetRow = cell.index;
                     cell.contextMenu.popup();
                 }
-                return;
             }
-            if (cell.selection)
-                cell.selection.click(cell.index, cell.path, mouse.modifiers);
         }
 
-        onReleased: cell.dragPrepared = false
-        onCanceled: cell.dragPrepared = false
+        onReleased: {
+            if (pendingCtrlToggle && !dragStarted && cell.selection)
+                cell.selection.toggle(cell.index, cell.path);
+            dragStarted = false;
+            pendingCtrlToggle = false;
+        }
+
+        onCanceled: {
+            dragStarted = false;
+            pendingCtrlToggle = false;
+        }
 
         onDoubleClicked: function(mouse) {
             if (mouse.button === Qt.LeftButton && cell.controller)

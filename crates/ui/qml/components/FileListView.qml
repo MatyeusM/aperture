@@ -133,28 +133,31 @@ ListView {
             }
         }
 
-        property bool dragPrepared: false
-        property int hotX: 18
-        property int hotY: 14
+        property bool dragStarted: false
+        property bool pendingCtrlToggle: false
+        property bool copyDrag: false
 
-        DragPreview {
+        Rectangle {
             id: dragGhost
-            paths: root.selection ? root.selection.paths() : []
-            icons: root.selection ? root.selection.icons() : []
-            visible: row.dragPrepared
-            z: 10
+            width: 1
+            height: 1
+            visible: false
 
             Drag.active: mouse.drag.active
-            Drag.hotSpot: Qt.point(row.hotX, row.hotY)
-            Drag.proposedAction: (mouse.pressModifiers & Qt.ControlModifier)
-                ? Qt.CopyAction : Qt.MoveAction
+            Drag.hotSpot: Qt.point(16, 16)
+            Drag.proposedAction: row.copyDrag ? Qt.CopyAction : Qt.MoveAction
             Drag.supportedActions: Qt.CopyAction | Qt.MoveAction
             Drag.dragType: Drag.Automatic
             Drag.mimeData: ({
                 "text/uri-list": root.selection ? root.selection.uriText() : "",
                 "application/x-aperture-paths": root.selection ? root.selection.pathsText() : "",
-                "application/x-aperture-action": (mouse.pressModifiers & Qt.ControlModifier) ? "copy" : "move"
+                "application/x-aperture-action": row.copyDrag ? "copy" : "move"
             })
+
+            Drag.onActiveChanged: {
+                if (dragGhost.Drag.active)
+                    row.dragStarted = true;
+            }
         }
 
         MouseArea {
@@ -164,16 +167,19 @@ ListView {
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             drag.target: dragGhost
             drag.threshold: 8
-            property int pressModifiers: Qt.NoModifier
 
             onPressed: {
-                pressModifiers = mouse.modifiers;
                 row.forceActiveFocus();
                 root.currentIndex = row.index;
                 if (mouse.button === Qt.LeftButton) {
-                    dragPrepared = true;
-                    dragGhost.x = mouseX - row.hotX;
-                    dragGhost.y = mouseY - row.hotY;
+                    dragStarted = false;
+                    copyDrag = !!(mouse.modifiers & Qt.ControlModifier);
+                    // Ctrl+click on a selected row toggles it off. Defer that
+                    // until release so a Ctrl+drag still drags the selection.
+                    pendingCtrlToggle = copyDrag && root.selection
+                        && root.selection.isSelected(row.path);
+                    if (!pendingCtrlToggle && root.selection)
+                        root.selection.click(row.index, row.path, mouse.modifiers);
                 }
                 if (mouse.button === Qt.RightButton) {
                     if (root.selection && !root.selection.isSelected(row.path))
@@ -183,14 +189,20 @@ ListView {
                         root.contextMenu.targetRow = row.index;
                         root.contextMenu.popup();
                     }
-                    return;
                 }
-                if (root.selection)
-                    root.selection.click(row.index, row.path, mouse.modifiers);
             }
 
-            onReleased: row.dragPrepared = false
-            onCanceled: row.dragPrepared = false
+            onReleased: {
+                if (pendingCtrlToggle && !dragStarted && root.selection)
+                    root.selection.toggle(row.index, row.path);
+                dragStarted = false;
+                pendingCtrlToggle = false;
+            }
+
+            onCanceled: {
+                dragStarted = false;
+                pendingCtrlToggle = false;
+            }
 
             onDoubleClicked: function(mouse) {
                 if (mouse.button === Qt.LeftButton)

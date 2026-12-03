@@ -85,8 +85,8 @@ installed applications.
 
 **Drag and drop**
 
-- internal drag moves by default; `Ctrl` copies; a visible preview follows the
-  pointer and the drop accepts the proposed action;
+- internal drag moves by default; `Ctrl` copies; the drop accepts the proposed
+  action so the cursor reflects copy versus move;
 - drop onto the content area (more targets are deferred);
 - external file-URL drops copy into the current folder;
 - dropping an item into its own folder is a no-op;
