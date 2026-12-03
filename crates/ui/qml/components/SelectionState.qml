@@ -37,6 +37,24 @@ QtObject {
         return lines.join("\r\n") + (lines.length ? "\r\n" : "");
     }
 
+    // Matching icons for the drag preview, resolved from visible rows.
+    function icons() {
+        var result = [];
+        if (!root.controller)
+            return result;
+        for (var i = 0; i < root.order.length; i++) {
+            var icon = "file-outline";
+            for (var row = 0; row < root.controller.visibleCount; row++) {
+                if (root.controller.rowPath(row) === root.order[i]) {
+                    icon = root.controller.row_is_dir(row) ? "folder-outline" : "file-outline";
+                    break;
+                }
+            }
+            result.push(icon);
+        }
+        return result;
+    }
+
     function emitChanged() {
         root.count = root.order.length;
         root.changed();

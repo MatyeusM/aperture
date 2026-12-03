@@ -25,6 +25,10 @@ ItemDelegate {
     property var contextMenu: null
     property var view: null
 
+    property bool dragPrepared: false
+    property int hotX: 18
+    property int hotY: 14
+
     readonly property int cellWidth: (view && view.controller ? view.controller.iconSize : 96) + 72
     readonly property int visualSize: Math.round((view && view.controller ? view.controller.iconSize : 96) * 0.72)
     readonly property bool webp: cell.name.toLowerCase().endsWith(".webp")
@@ -120,14 +124,17 @@ ItemDelegate {
         }
     }
 
-    Rectangle {
+    DragPreview {
         id: dragGhost
-        width: 1
-        height: 1
-        visible: false
+        paths: cell.selection ? cell.selection.paths() : []
+        icons: cell.selection ? cell.selection.icons() : []
+        visible: cell.dragPrepared
+        z: 10
 
         Drag.active: cellMouse.drag.active
-        Drag.hotSpot: Qt.point(16, 16)
+        Drag.hotSpot: Qt.point(cell.hotX, cell.hotY)
+        Drag.proposedAction: (cellMouse.pressModifiers & Qt.ControlModifier)
+            ? Qt.CopyAction : Qt.MoveAction
         Drag.supportedActions: Qt.CopyAction | Qt.MoveAction
         Drag.dragType: Drag.Automatic
         Drag.mimeData: ({
@@ -151,6 +158,11 @@ ItemDelegate {
             cell.forceActiveFocus();
             if (cell.view)
                 cell.view.currentIndex = cell.index;
+            if (mouse.button === Qt.LeftButton) {
+                dragPrepared = true;
+                dragGhost.x = mouseX - cell.hotX;
+                dragGhost.y = mouseY - cell.hotY;
+            }
             if (mouse.button === Qt.RightButton) {
                 if (cell.selection && !cell.selection.isSelected(cell.path))
                     cell.selection.setSingle(cell.index, cell.path);
@@ -164,6 +176,9 @@ ItemDelegate {
             if (cell.selection)
                 cell.selection.click(cell.index, cell.path, mouse.modifiers);
         }
+
+        onReleased: cell.dragPrepared = false
+        onCanceled: cell.dragPrepared = false
 
         onDoubleClicked: function(mouse) {
             if (mouse.button === Qt.LeftButton && cell.controller)

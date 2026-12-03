@@ -57,6 +57,7 @@ pub mod qobject {
         #[qproperty(bool, can_go_back)]
         #[qproperty(bool, can_go_forward)]
         #[qproperty(bool, can_go_up)]
+        #[qproperty(bool, is_trash)]
         #[qproperty(i32, clipboard_count)]
         #[qproperty(bool, clipboard_cut)]
         #[qproperty(QString, toast)]
@@ -166,6 +167,12 @@ pub mod qobject {
         fn empty_trash(self: Pin<&mut Self>);
 
         #[qinvokable]
+        fn restore_trash_paths(self: Pin<&mut Self>, paths: &QStringList);
+
+        #[qinvokable]
+        fn restore_all_trash(self: Pin<&mut Self>);
+
+        #[qinvokable]
         fn copy_path(self: Pin<&mut Self>, path: QString);
 
         #[qinvokable]
@@ -191,6 +198,10 @@ pub mod qobject {
 
         #[qsignal]
         fn request_open_archive(self: Pin<&mut Self>, path: QString);
+
+        /// Emitted after any operation that changes the contents of the trash.
+        #[qsignal]
+        fn trash_changed(self: Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_override]

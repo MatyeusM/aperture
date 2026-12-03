@@ -17,6 +17,15 @@ impl AppController {
         if paths.is_empty() {
             return;
         }
+        let label = if cut { "Cut" } else { "Copied" };
+        self.as_mut().notify(
+            QString::from(format!(
+                "{label} {} item{}",
+                paths.len(),
+                if paths.len() == 1 { "" } else { "s" }
+            )),
+            QString::from("info"),
+        );
         self.as_mut().rust_mut().clipboard = paths.clone();
         self.as_mut().set_clipboard_count(paths.len() as i32);
         self.as_mut().set_clipboard_cut(cut);
@@ -48,6 +57,10 @@ impl AppController {
             let result = aperture_core::ops::transfer(&sources, &destination, cut);
             let _ = thread.queue(move |mut object| match result {
                 Ok(created) => {
+                    // A drop into the same folder moves nothing. Stay quiet.
+                    if created.is_empty() {
+                        return;
+                    }
                     object.as_mut().set_toast(QString::from(format!(
                         "{label} {} item{}",
                         created.len(),
@@ -93,10 +106,9 @@ impl AppController {
         if paths.is_empty() {
             return;
         }
-        self.spawn_op(
+        self.spawn_trash_op(
             move || aperture_core::ops::trash(&paths),
             Some("Moved to trash"),
-            true,
         );
     }
 
@@ -105,15 +117,32 @@ impl AppController {
         if paths.is_empty() {
             return;
         }
-        self.spawn_op(
+        self.spawn_trash_op(
             move || aperture_core::ops::delete_permanent(&paths),
             Some("Deleted"),
-            true,
         );
     }
 
     pub fn empty_trash(self: Pin<&mut Self>) {
-        self.spawn_op(aperture_core::ops::empty_trash, Some("Trash emptied"), true);
+        self.spawn_trash_op(aperture_core::ops::empty_trash, Some("Trash emptied"));
+    }
+
+    pub fn restore_trash_paths(self: Pin<&mut Self>, paths: &QStringList) {
+        let paths = to_paths(paths);
+        if paths.is_empty() {
+            return;
+        }
+        self.spawn_trash_op(
+            move || aperture_core::ops::restore_from_trash(&paths),
+            Some("Restored"),
+        );
+    }
+
+    pub fn restore_all_trash(self: Pin<&mut Self>) {
+        self.spawn_trash_op(
+            aperture_core::ops::restore_all_trashed,
+            Some("Trash restored"),
+        );
     }
 
     pub fn copy_path(self: Pin<&mut Self>, path: QString) {
@@ -181,6 +210,26 @@ impl AppController {
     ) where
         F: FnOnce() -> Result<(), FsError> + Send + 'static,
     {
+        self.spawn_op_with(op, success, reload, false);
+    }
+
+    /// An operation that also changes what the Trash place should show.
+    pub(crate) fn spawn_trash_op<F>(self: Pin<&mut Self>, op: F, success: Option<&'static str>)
+    where
+        F: FnOnce() -> Result<(), FsError> + Send + 'static,
+    {
+        self.spawn_op_with(op, success, true, true);
+    }
+
+    fn spawn_op_with<F>(
+        self: Pin<&mut Self>,
+        op: F,
+        success: Option<&'static str>,
+        reload: bool,
+        trash: bool,
+    ) where
+        F: FnOnce() -> Result<(), FsError> + Send + 'static,
+    {
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let result = op();
@@ -193,6 +242,9 @@ impl AppController {
                     }
                     if reload {
                         object.as_mut().reload();
+                    }
+                    if trash {
+                        object.as_mut().trash_changed();
                     }
                 }
                 Err(error) => object

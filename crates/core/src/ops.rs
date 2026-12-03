@@ -84,6 +84,51 @@ pub fn empty_trash() -> Result<(), FsError> {
     trash::os_limited::purge_all(items).map_err(|error| FsError::message(error.to_string()))
 }
 
+/// Match a file shown in a trash `files` folder to its `.trashinfo` file.
+/// Pure string work: no disk access and no locale assumptions.
+fn trash_info_path(path: &Path) -> Option<PathBuf> {
+    let file = path.file_name()?;
+    let files = path.parent()?;
+    let root = files.parent()?;
+    let mut info_name = file.to_os_string();
+    info_name.push(".trashinfo");
+    Some(root.join("info").join(info_name))
+}
+
+/// Restore the trashed items shown at `paths` in a trash `files` folder.
+/// Blocking; call from a worker.
+pub fn restore_from_trash(paths: &[PathBuf]) -> Result<(), FsError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let info_paths: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|path| trash_info_path(path))
+        .collect();
+    let items = trash::os_limited::list().map_err(|error| FsError::message(error.to_string()))?;
+    let matched: Vec<_> = items
+        .into_iter()
+        .filter(|item| {
+            info_paths
+                .iter()
+                .any(|info| info == &PathBuf::from(&item.id))
+        })
+        .collect();
+    if matched.is_empty() {
+        return Err(FsError::message("Those items are no longer in the trash"));
+    }
+    trash::os_limited::restore_all(matched).map_err(|error| FsError::message(error.to_string()))
+}
+
+/// Restore every item in the trash. Blocking; call from a worker.
+pub fn restore_all_trashed() -> Result<(), FsError> {
+    let items = trash::os_limited::list().map_err(|error| FsError::message(error.to_string()))?;
+    if items.is_empty() {
+        return Ok(());
+    }
+    trash::os_limited::restore_all(items).map_err(|error| FsError::message(error.to_string()))
+}
+
 /// Permanently delete paths. Directories are removed recursively; symlinks
 /// are unlinked rather than followed.
 pub fn delete_permanent(paths: &[PathBuf]) -> Result<(), FsError> {
@@ -205,6 +250,11 @@ pub fn transfer(
 
     let mut created = Vec::new();
     for source in sources {
+        // Dropping an item back onto its own folder is a no-op. Without this,
+        // the collision naming would produce "item (2)" beside the original.
+        if source.parent() == Some(destination) || destination.starts_with(source) {
+            continue;
+        }
         if !source.exists() {
             return Err(FsError::NotFound(source.clone()));
         }
@@ -324,6 +374,37 @@ mod tests {
 
         let second = transfer(&[source], &destination, false).unwrap();
         assert_eq!(second[0], destination.join("source (2)"));
+    }
+
+    #[test]
+    fn transfer_into_the_same_folder_is_a_no_op() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        fs::write(&file, b"hello").unwrap();
+
+        let created = transfer(std::slice::from_ref(&file), dir.path(), true).unwrap();
+        assert!(created.is_empty());
+        assert!(file.exists());
+        assert!(!dir.path().join("notes (2).txt").exists());
+
+        let nested = dir.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        let parent = dir.path().to_path_buf();
+        let created = transfer(std::slice::from_ref(&parent), &nested, true).unwrap();
+        assert!(created.is_empty());
+        assert!(dir.path().exists());
+    }
+
+    #[test]
+    fn trash_files_map_to_their_info_sidecars() {
+        let path = Path::new("/home/user/.local/share/Trash/files/report (2).pdf");
+        assert_eq!(
+            trash_info_path(path),
+            Some(PathBuf::from(
+                "/home/user/.local/share/Trash/info/report (2).pdf.trashinfo"
+            ))
+        );
+        assert_eq!(trash_info_path(Path::new("/")), None);
     }
 
     #[test]

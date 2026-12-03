@@ -133,6 +133,19 @@ pub fn trash_directory() -> Option<PathBuf> {
         .map(|base| base.join("Trash"))
 }
 
+/// Whether `path` is a trash `files` directory. Pure string check so it can
+/// run on the Qt thread without touching the disk.
+pub fn is_trash_files_dir(path: &Path) -> bool {
+    if path.file_name().is_none_or(|name| name != "files") {
+        return false;
+    }
+    let Some(root) = path.parent() else {
+        return false;
+    };
+    root.file_name()
+        .is_some_and(|name| name == "Trash" || name.to_string_lossy().starts_with(".Trash-"))
+}
+
 fn xdg_places(system: &SystemInfo, dirs: &XdgDirs) -> Vec<Place> {
     let mut places = Vec::new();
 
@@ -315,6 +328,18 @@ mod tests {
         );
         assert_eq!(places[0].usage, 0);
         assert_eq!(places[1].usage, 5);
+    }
+
+    #[test]
+    fn recognises_trash_files_folders() {
+        assert!(is_trash_files_dir(Path::new(
+            "/home/u/.local/share/Trash/files"
+        )));
+        assert!(is_trash_files_dir(Path::new("/mnt/d/.Trash-1000/files")));
+        assert!(!is_trash_files_dir(Path::new("/home/u/Documents")));
+        assert!(!is_trash_files_dir(Path::new(
+            "/home/u/.local/share/Trash/info"
+        )));
     }
 
     #[test]

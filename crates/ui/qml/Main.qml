@@ -60,6 +60,14 @@ ApplicationWindow {
                 onRequestProperties: dialogs.properties()
                 onRequestShortcuts: dialogs.shortcuts()
                 onRequestEmptyTrash: dialogs.emptyTrash()
+                onRequestRestore: function(paths) {
+                    browser.restoreTrashPaths(paths);
+                    browserPage.clearSelection();
+                }
+                onRequestRestoreAll: {
+                    browser.restoreAllTrash();
+                    browserPage.clearSelection();
+                }
             }
 
             ArchivePage {
@@ -110,6 +118,7 @@ ApplicationWindow {
         target: browser
         function onRequestOpenImage(path) { TabsModel.openImage(path); }
         function onRequestOpenArchive(path) { TabsModel.openArchive(path); }
+        function onTrashChanged() { PlacesModel.refresh(); }
     }
 
     Connections {

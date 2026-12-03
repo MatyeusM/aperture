@@ -67,6 +67,8 @@ impl AppController {
         self.as_mut().set_can_go_back(can_back);
         self.as_mut().set_can_go_forward(can_forward);
         self.as_mut().set_can_go_up(can_up);
+        self.as_mut()
+            .set_is_trash(aperture_core::places::is_trash_files_dir(&path));
         update_settings(|settings| settings.last_path = Some(path.clone()));
 
         let sort = options.sort;

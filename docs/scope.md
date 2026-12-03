@@ -71,7 +71,9 @@ installed applications.
 - copy, cut, and paste, with the internal clipboard mirrored to the system
   clipboard as `text/uri-list`;
 - rename (`F2`), new folder (`Ctrl+Shift+N`), open with the default app;
-- move to trash, permanent delete with `Shift+Delete` and confirmation;
+- move to trash with `Delete`, permanent delete with `Shift+Delete` and
+  confirmation, restore from the Trash place or a file's context menu, and
+  empty or restore the whole trash from its sidebar context menu;
 - properties: name, path, type, size, modified, created, accessed, permissions,
   owner/group, and symlink target; folder size is computed asynchronously with
   a cancel action;
@@ -83,11 +85,13 @@ installed applications.
 
 **Drag and drop**
 
-- internal drag moves by default; `Ctrl` copies;
-- drop onto a folder row, the content area, or a place in the sidebar;
+- internal drag moves by default; `Ctrl` copies; a visible preview follows the
+  pointer and the drop accepts the proposed action;
+- drop onto the content area (more targets are deferred);
 - external file-URL drops copy into the current folder;
+- dropping an item into its own folder is a no-op;
 - dragging out publishes `text/uri-list`;
-- dragging out of an archive is deferred; extract first.
+- dragging out of an archive extracts just that entry.
 
 **Watcher**
 
@@ -150,7 +154,6 @@ These are wanted eventually but are not part of v1:
 
 - recursive search (the v1 filter is current-directory only);
 - command palette;
-- trash browsing and restore;
 - permission and ownership editing;
 - mounting, unmounting, and network places;
 - archive creation;

@@ -133,14 +133,21 @@ ListView {
             }
         }
 
-        Rectangle {
+        property bool dragPrepared: false
+        property int hotX: 18
+        property int hotY: 14
+
+        DragPreview {
             id: dragGhost
-            width: 1
-            height: 1
-            visible: false
+            paths: root.selection ? root.selection.paths() : []
+            icons: root.selection ? root.selection.icons() : []
+            visible: row.dragPrepared
+            z: 10
 
             Drag.active: mouse.drag.active
-            Drag.hotSpot: Qt.point(16, 16)
+            Drag.hotSpot: Qt.point(row.hotX, row.hotY)
+            Drag.proposedAction: (mouse.pressModifiers & Qt.ControlModifier)
+                ? Qt.CopyAction : Qt.MoveAction
             Drag.supportedActions: Qt.CopyAction | Qt.MoveAction
             Drag.dragType: Drag.Automatic
             Drag.mimeData: ({
@@ -163,6 +170,11 @@ ListView {
                 pressModifiers = mouse.modifiers;
                 row.forceActiveFocus();
                 root.currentIndex = row.index;
+                if (mouse.button === Qt.LeftButton) {
+                    dragPrepared = true;
+                    dragGhost.x = mouseX - row.hotX;
+                    dragGhost.y = mouseY - row.hotY;
+                }
                 if (mouse.button === Qt.RightButton) {
                     if (root.selection && !root.selection.isSelected(row.path))
                         root.selection.setSingle(row.index, row.path);
@@ -176,6 +188,9 @@ ListView {
                 if (root.selection)
                     root.selection.click(row.index, row.path, mouse.modifiers);
             }
+
+            onReleased: row.dragPrepared = false
+            onCanceled: row.dragPrepared = false
 
             onDoubleClicked: function(mouse) {
                 if (mouse.button === Qt.LeftButton)

@@ -24,7 +24,7 @@
 - [ ] streaming, cancellable navigation with a slow-volume state
 - [ ] multi-select and keyboard navigation
 - [ ] copy/cut/paste with system clipboard integration
-- [ ] rename, new folder, trash delete, permanent delete, properties
+- [ ] rename, new folder, trash delete, permanent delete, trash restore, properties
 - [ ] open with default app, open terminal here, copy path/name
 - [ ] drag and drop: internal move/copy, external drops, drag out
 - [ ] current-directory watcher with debounced refresh
@@ -39,7 +39,6 @@
 
 - [ ] recursive search
 - [ ] command palette
-- [ ] trash browsing and restore
 - [ ] permission and ownership editing
 - [ ] mounting, unmounting, and network places
 - [ ] archive creation

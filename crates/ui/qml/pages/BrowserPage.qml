@@ -14,6 +14,8 @@ Item {
     signal requestProperties()
     signal requestShortcuts()
     signal requestEmptyTrash()
+    signal requestRestore(var paths)
+    signal requestRestoreAll()
 
     property bool waiting: false
     property bool showLoadingBar: false
@@ -40,6 +42,13 @@ Item {
                 root.waiting = false;
                 root.showLoadingBar = false;
             }
+        }
+
+        // A selection belongs to one directory. Keeping it across navigation
+        // would make Delete act on the folder we just left - often the parent
+        // of the current view.
+        function onPathChanged() {
+            selection.clear();
         }
     }
 
@@ -105,6 +114,7 @@ Item {
                 Layout.fillHeight: true
                 controller: root.controller
                 onRequestEmptyTrash: root.requestEmptyTrash()
+                onRequestRestoreAll: root.requestRestoreAll()
             }
 
             Item {
@@ -118,30 +128,39 @@ Item {
 
                     onEntered: function(drag) {
                         dropHighlight.visible = true;
+                        acceptDrag(drag);
                     }
+                    onPositionChanged: function(drag) { acceptDrag(drag); }
                     onExited: dropHighlight.visible = false
                     onDropped: function(drop) {
                         dropHighlight.visible = false;
+                        var action = drop.proposedAction === Qt.IgnoreAction
+                            ? Qt.CopyAction : drop.proposedAction;
+                        drop.accept(action);
+
                         var fromArchive = drop.getDataAsString("application/x-aperture-archive");
                         if (fromArchive && root.archive) {
                             var entries = drop.getDataAsString("application/x-aperture-entries")
                                 .split("\n").filter(Boolean);
                             root.archive.extractEntriesTo(fromArchive, entries, root.controller.path);
-                        } else {
+                            return;
+                        }
                         var internal = drop.getDataAsString("application/x-aperture-paths");
                         if (internal) {
-                            var action = drop.getDataAsString("application/x-aperture-action");
-                            root.controller.dropPaths(
-                                internal.split("\n").filter(Boolean),
-                                action === "move"
-                            );
+                            var moveItems = drop.getDataAsString("application/x-aperture-action") === "move";
+                            root.controller.dropPaths(internal.split("\n").filter(Boolean), moveItems);
                         } else if (drop.urls.length) {
                             var paths = [];
                             for (var i = 0; i < drop.urls.length; i++)
                                 paths.push(Paths.fromUri(drop.urls[i]));
                             root.controller.dropPaths(paths, false);
                         }
-                        }
+                    }
+
+                    function acceptDrag(event) {
+                        var action = event.proposedAction === Qt.IgnoreAction
+                            ? Qt.CopyAction : event.proposedAction;
+                        event.accept(action);
                     }
                 }
 
@@ -267,13 +286,32 @@ Item {
         MenuItem { text: qsTr("Open"); onTriggered: root.controller.openRow(fileMenu.targetRow) }
         MenuItem { text: qsTr("Open with default application"); onTriggered: root.controller.openExternal(fileMenu.targetPath) }
         MenuSeparator {}
-        MenuItem { text: qsTr("Cut"); onTriggered: root.controller.copyPaths(selection.paths(), true) }
-        MenuItem { text: qsTr("Copy"); onTriggered: root.controller.copyPaths(selection.paths(), false) }
+        MenuItem { text: qsTr("Cut"); onTriggered: root.controller.copyPaths(visiblePaths(), true) }
+        MenuItem { text: qsTr("Copy"); onTriggered: root.controller.copyPaths(visiblePaths(), false) }
         MenuItem { text: qsTr("Copy path"); onTriggered: root.controller.copyPath(fileMenu.targetPath) }
         MenuSeparator {}
-        MenuItem { text: qsTr("Rename"); onTriggered: root.requestRename(fileMenu.targetPath) }
-        MenuItem { text: qsTr("Move to trash"); onTriggered: root.requestDelete(selection.paths(), false) }
-        MenuItem { text: qsTr("Delete permanently"); onTriggered: root.requestDelete(selection.paths(), true) }
+        MenuItem { text: qsTr("Restore"); visible: root.controller && root.controller.isTrash; onTriggered: {
+            var paths = visiblePaths();
+            if (paths.length) {
+                root.requestRestore(paths);
+                selection.clear();
+            }
+        } }
+        MenuItem { text: qsTr("Rename"); visible: !(root.controller && root.controller.isTrash); onTriggered: root.requestRename(fileMenu.targetPath) }
+        MenuItem { text: qsTr("Move to trash"); visible: !(root.controller && root.controller.isTrash); onTriggered: {
+            var paths = visiblePaths();
+            if (paths.length) {
+                root.requestDelete(paths, false);
+                selection.clear();
+            }
+        } }
+        MenuItem { text: qsTr("Delete permanently"); onTriggered: {
+            var paths = visiblePaths();
+            if (paths.length) {
+                root.requestDelete(paths, true);
+                selection.clear();
+            }
+        } }
         MenuSeparator {}
         MenuItem { text: qsTr("Properties"); onTriggered: root.controller.showProperties(fileMenu.targetPath) }
     }
@@ -308,9 +346,21 @@ Item {
         selection.clear();
     }
 
+    // Only rows still shown in this directory may be acted on. This keeps a
+    // stale selection from ever deleting something outside the current view.
+    function visiblePaths() {
+        if (!root.controller)
+            return [];
+        var visible = {};
+        for (var i = 0; i < root.controller.visibleCount; i++)
+            visible[root.controller.rowPath(i)] = true;
+        return selection.paths().filter(function(path) { return visible[path]; });
+    }
+
     function copySelection(cut) {
-        if (selection.count)
-            root.controller.copyPaths(selection.paths(), cut);
+        var paths = visiblePaths();
+        if (paths.length)
+            root.controller.copyPaths(paths, cut);
     }
 
     function paste() {
@@ -318,13 +368,19 @@ Item {
     }
 
     function trashSelection() {
-        if (selection.count && root.controller)
-            root.controller.trashPaths(selection.paths());
+        var paths = visiblePaths();
+        if (!paths.length || !root.controller)
+            return;
+        root.controller.trashPaths(paths);
+        selection.clear();
     }
 
     function deleteSelection() {
-        if (selection.count)
-            root.requestDelete(selection.paths(), true);
+        var paths = visiblePaths();
+        if (!paths.length)
+            return;
+        root.requestDelete(paths, true);
+        selection.clear();
     }
 
     function showProperties() {

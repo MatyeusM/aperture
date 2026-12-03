@@ -69,7 +69,8 @@ The browser sidebar has two sections:
   Pictures, Music, Videos, Public, Templates). The XDG folders are ordered by
   how often they have been opened, with the default order as the stable
   tie-break. Desktop appears only when the session has one. Trash is pinned
-  last and can be emptied from the More menu. There is no root shortcut.
+  last; its context menu restores all items or empties the trash. There is no
+  root shortcut.
 - **Devices** — mounted local drives, including removable media, with a small
   free-space line. Network shares are deferred; unmounted drives are not
   listed in v1.

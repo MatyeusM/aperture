@@ -9,6 +9,7 @@ Item {
     property var controller: null
 
     signal requestEmptyTrash()
+    signal requestRestoreAll()
 
     width: root.controller && root.controller.sidebarVisible ? Theme.sidebarWidth : 0
     clip: true
@@ -240,6 +241,11 @@ Item {
 
     AppMenu {
         id: trashMenu
+        MenuItem {
+            text: qsTr("Restore all items")
+            enabled: !PlacesModel.trashEmpty
+            onTriggered: root.requestRestoreAll()
+        }
         MenuItem {
             text: qsTr("Empty trash…")
             enabled: !PlacesModel.trashEmpty
