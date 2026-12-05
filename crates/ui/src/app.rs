@@ -47,6 +47,7 @@ pub mod qobject {
         #[qproperty(QString, summary)]
         #[qproperty(i32, hidden_count)]
         #[qproperty(i32, visible_count)]
+        #[qproperty(i32, data_revision)]
         #[qproperty(bool, show_hidden)]
         #[qproperty(i32, view_mode)]
         #[qproperty(i32, icon_size)]
@@ -124,6 +125,11 @@ pub mod qobject {
 
         #[qinvokable]
         fn toggle_sidebar(self: Pin<&mut Self>);
+
+        /// Cell data for the row-chunked icons view. `field` is one of the
+        /// FileEntry role names; booleans are returned as "1" / "0".
+        #[qinvokable]
+        fn cell_data(self: &AppController, index: i32, field: QString) -> QString;
 
         #[qinvokable]
         fn row_path(self: &AppController, row: i32) -> QString;

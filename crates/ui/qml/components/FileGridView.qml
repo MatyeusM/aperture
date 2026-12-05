@@ -1,9 +1,10 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Layouts
 import Aperture 1.0
 
-GridView {
+// Rows are real ListView items with variable heights, each holding a row of
+// cells. Only visible rows exist, but their indices stay global.
+ListView {
     id: root
 
     property var controller: null
@@ -14,15 +15,24 @@ GridView {
     property int currentIndex: -1
 
     readonly property int gridCellWidth: (root.controller ? root.controller.iconSize : 96) + 72
-    readonly property int gridCellHeight: 135
+    readonly property int columnCount: Math.max(1, Math.floor(root.width / gridCellWidth))
+    readonly property int rowCount: root.controller
+        ? Math.ceil(root.controller.visibleCount / root.columnCount) : 0
 
     signal renameCommitted(string path, string name)
     signal newFolderCommitted(string name)
     signal editCanceled()
 
-    model: root.controller
-    cellWidth: root.gridCellWidth
-    cellHeight: root.gridCellHeight
+    function cellValue(index, field) {
+        if (!root.controller)
+            return "";
+        // Reading the revision makes cell bindings refresh after a sort or
+        // watcher reload, since an invokable call alone has no notification.
+        root.controller.dataRevision;
+        return root.controller.cellData(index, field);
+    }
+
+    model: root.rowCount
     clip: true
     focus: true
     activeFocusOnTab: true
@@ -30,7 +40,7 @@ GridView {
     boundsMovement: Flickable.StopAtBounds
 
     function move(delta) {
-        var count = root.count;
+        var count = root.controller ? root.controller.visibleCount : 0;
         if (!count)
             return;
         var next = root.currentIndex < 0 ? 0 : root.currentIndex + delta;
@@ -38,15 +48,15 @@ GridView {
         root.currentIndex = next;
         if (root.selection)
             root.selection.setSingle(next, root.controller.rowPath(next));
-        root.positionViewAtIndex(next, GridView.Contain);
+        root.positionViewAtIndex(Math.floor(next / root.columnCount), ListView.Contain);
     }
 
     Keys.onUpPressed: {
-        move(-Math.max(1, Math.floor(root.width / root.cellWidth)));
+        move(-columnCount);
         event.accepted = true;
     }
     Keys.onDownPressed: {
-        move(Math.max(1, Math.floor(root.width / root.cellWidth)));
+        move(columnCount);
         event.accepted = true;
     }
     Keys.onLeftPressed: {
@@ -65,16 +75,29 @@ GridView {
         }
     }
 
-    delegate: FileGridCell {
-        width: root.cellWidth
-        height: root.cellHeight
-        controller: root.controller
-        selection: root.selection
-        contextMenu: root.contextMenu
-        view: root
-        editingPath: root.editingPath
-        onRenameCommitted: function(path, name) { root.renameCommitted(path, name) }
-        onEditCanceled: root.editCanceled()
+    delegate: Row {
+        id: row
+        property int rowIndex: index
+        spacing: 0
+
+        Repeater {
+            model: root.controller
+                ? Math.min(root.columnCount,
+                           root.controller.visibleCount - row.rowIndex * root.columnCount)
+                : 0
+
+            delegate: FileGridCell {
+                width: root.gridCellWidth
+                flatIndex: row.rowIndex * root.columnCount + index
+                view: root
+                controller: root.controller
+                selection: root.selection
+                contextMenu: root.contextMenu
+                editingPath: root.editingPath
+                onRenameCommitted: function(path, name) { root.renameCommitted(path, name) }
+                onEditCanceled: root.editCanceled()
+            }
+        }
     }
 
     // Phantom first cell for creating a folder in place.
@@ -82,30 +105,30 @@ GridView {
         x: 4
         y: root.contentY + 4
         width: root.gridCellWidth
-        height: root.gridCellHeight
+        height: 120
         z: 10
         visible: root.editingNewFolder
         color: Theme.selection
 
-        ColumnLayout {
+        Column {
             anchors.fill: parent
             anchors.margins: 4
             spacing: 4
 
             Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+                width: parent.width
+                height: 56
                 AppIcon {
                     anchors.centerIn: parent
                     name: "folder-outline"
-                    size: 68
+                    size: 48
                     tint: Theme.text
                 }
             }
 
             TextField {
                 id: newFolderField
-                Layout.fillWidth: true
+                width: parent.width
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBase
                 color: Theme.text

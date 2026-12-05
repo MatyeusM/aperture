@@ -32,6 +32,7 @@ pub struct AppControllerRust {
     pub(crate) summary: QString,
     pub(crate) hidden_count: i32,
     pub(crate) visible_count: i32,
+    pub(crate) data_revision: i32,
     pub(crate) show_hidden: bool,
     pub(crate) view_mode: i32,
     pub(crate) icon_size: i32,
@@ -100,6 +101,7 @@ impl Default for AppControllerRust {
             summary: QString::default(),
             hidden_count: 0,
             visible_count: 0,
+            data_revision: 0,
             show_hidden: settings.show_hidden,
             view_mode: match settings.view_mode {
                 ViewMode::List => 0,

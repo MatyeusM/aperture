@@ -2,28 +2,26 @@ import QtQuick
 import QtQuick.Controls
 import Aperture 1.0
 
-// One icon-view cell. GridView gives every cell a uniform height, so long
-// names are clipped to two lines and the full name stays in the tooltip.
+// One cell in a row of the icons view. Its implicit height follows the tallest
+// name in the row, so wrapped filenames never overlap the next row.
 ItemDelegate {
     id: cell
 
-    required property string name
-    required property string path
-    required property bool isDir
-    required property string sizeLabel
-    required property string modified
-    required property string kindLabel
-    required property string iconName
-    required property string customIcon
-    required property bool isImage
-    required property bool isArchive
-    required property bool isDesktop
-    required property int index
+    property var view: null
+    property int flatIndex: -1
+
+    property string name: view ? view.cellValue(flatIndex, "name") : ""
+    property string path: view ? view.cellValue(flatIndex, "path") : ""
+    property bool isDir: view ? view.cellValue(flatIndex, "isDir") === "true" : false
+    property bool isArchive: view ? view.cellValue(flatIndex, "isArchive") === "true" : false
+    property string sizeLabel: view ? view.cellValue(flatIndex, "sizeLabel") : ""
+    property string kindLabel: view ? view.cellValue(flatIndex, "kindLabel") : ""
+    property string iconName: view ? view.cellValue(flatIndex, "iconName") : ""
+    property string customIcon: view ? view.cellValue(flatIndex, "customIcon") : ""
 
     property var controller: null
     property var selection: null
     property var contextMenu: null
-    property var view: null
     property string editingPath: ""
 
     signal renameCommitted(string path, string name)
@@ -33,9 +31,9 @@ ItemDelegate {
     property bool pendingCtrlToggle: false
     property bool copyDrag: false
 
-    readonly property int cellWidth: (view && view.controller ? view.controller.iconSize : 96) + 72
     readonly property int visualSize: Math.round((view && view.controller ? view.controller.iconSize : 96) * 0.72)
-    width: cellWidth
+    width: view ? view.gridCellWidth : 168
+    implicitHeight: 4 + visualSize + 12 + nameText.implicitHeight + 4 + 20 + 4
 
     Accessible.name: cell.name + ", " + cell.kindLabel
     Accessible.description: cell.isDir ? qsTr("Folder") : cell.sizeLabel
@@ -65,8 +63,8 @@ ItemDelegate {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottomMargin: cell.customIcon.length
                     ? 0
-                    : IconMetrics.baselineMargin(Icons.outline(cell.iconName)) * cell.visualSize / 24
-                name: Icons.outline(cell.iconName)
+                    : IconMetrics.baselineMargin(Icons.outline(cell.iconName.length ? cell.iconName : "file-outline")) * cell.visualSize / 24
+                name: cell.iconName.length ? Icons.outline(cell.iconName) : "file-outline"
                 source: cell.customIcon
                 size: cell.visualSize
                 tint: Theme.text
@@ -91,8 +89,7 @@ ItemDelegate {
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignTop
             wrapMode: Text.Wrap
-            maximumLineCount: 2
-            elide: Text.ElideRight
+            maximumLineCount: 0
             ToolTip.text: cell.name
             ToolTip.visible: cellMouse.containsMouse
             ToolTip.delay: 600
@@ -100,7 +97,7 @@ ItemDelegate {
 
         Loader {
             id: renameLoader
-            active: cell.editingPath === cell.path
+            active: cell.editingPath === cell.path && cell.path.length > 0
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.leftMargin: Theme.spaceSm
@@ -195,7 +192,7 @@ ItemDelegate {
     MouseArea {
         id: cellMouse
         anchors.fill: parent
-        enabled: cell.editingPath !== cell.path
+        enabled: cell.path.length > 0 && cell.editingPath !== cell.path
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         drag.target: dragGhost
@@ -204,16 +201,14 @@ ItemDelegate {
         onPressed: {
             cell.forceActiveFocus();
             if (cell.view)
-                cell.view.currentIndex = cell.index;
+                cell.view.currentIndex = cell.flatIndex;
             if (mouse.button === Qt.LeftButton) {
                 dragStarted = false;
                 copyDrag = !!(mouse.modifiers & Qt.ControlModifier);
                 pendingCtrlToggle = copyDrag && cell.selection
                     && cell.selection.isSelected(cell.path);
                 if (!pendingCtrlToggle && cell.selection)
-                    cell.selection.click(cell.index, cell.path, mouse.modifiers);
-                // Build the drag payload once at press, not on every selection
-                // change (which would rebuild strings for every visible cell).
+                    cell.selection.click(cell.flatIndex, cell.path, mouse.modifiers);
                 dragGhost.Drag.mimeData = {
                     "text/uri-list": cell.selection ? cell.selection.uriText() : "",
                     "application/x-aperture-paths": cell.selection ? cell.selection.pathsText() : "",
@@ -222,10 +217,10 @@ ItemDelegate {
             }
             if (mouse.button === Qt.RightButton) {
                 if (cell.selection && !cell.selection.isSelected(cell.path))
-                    cell.selection.setSingle(cell.index, cell.path);
+                    cell.selection.setSingle(cell.flatIndex, cell.path);
                 if (cell.contextMenu) {
                     cell.contextMenu.targetPath = cell.path;
-                    cell.contextMenu.targetRow = cell.index;
+                    cell.contextMenu.targetRow = cell.flatIndex;
                     cell.contextMenu.targetIsArchive = cell.isArchive;
                     cell.contextMenu.popup();
                 }
@@ -234,7 +229,7 @@ ItemDelegate {
 
         onReleased: {
             if (pendingCtrlToggle && !dragStarted && cell.selection)
-                cell.selection.toggle(cell.index, cell.path);
+                cell.selection.toggle(cell.flatIndex, cell.path);
             dragStarted = false;
             pendingCtrlToggle = false;
         }
@@ -246,7 +241,7 @@ ItemDelegate {
 
         onDoubleClicked: function(mouse) {
             if (mouse.button === Qt.LeftButton && cell.controller)
-                cell.controller.openRow(cell.index);
+                cell.controller.openRow(cell.flatIndex);
         }
     }
 }

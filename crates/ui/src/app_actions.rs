@@ -130,6 +130,8 @@ impl AppController {
         }
         let count = self.visible.len() as i32;
         self.as_mut().set_visible_count(count);
+        let revision = self.data_revision.wrapping_add(1);
+        self.as_mut().set_data_revision(revision);
     }
 
     pub fn toggle_hidden(self: Pin<&mut Self>) {
@@ -198,6 +200,38 @@ impl AppController {
         let value = !self.sidebar_visible;
         self.as_mut().set_sidebar_visible(value);
         update_settings(|settings| settings.sidebar_visible = value);
+    }
+
+    pub fn cell_data(&self, index: i32, field: QString) -> QString {
+        let Some(row_index) = self.visible.get(index as usize) else {
+            return QString::default();
+        };
+        let Some(entry) = self.entries.get(*row_index) else {
+            return QString::default();
+        };
+        let value = match field.to_string().as_str() {
+            "name" => entry.name.clone(),
+            "path" => entry.path.to_string_lossy().into_owned(),
+            "isDir" => entry.is_dir.to_string(),
+            "isArchive" => (entry.kind == aperture_core::entry::FileKind::Archive).to_string(),
+            "sizeLabel" => {
+                if entry.is_dir {
+                    String::new()
+                } else {
+                    aperture_core::entry::human_size(entry.size)
+                }
+            }
+            "modified" => aperture_core::entry::format_modified(entry.modified),
+            "kindLabel" => entry.description.to_string(),
+            "iconName" => entry.icon.to_string(),
+            "customIcon" => entry
+                .custom_icon
+                .as_ref()
+                .map(|path| crate::shared::file_uri(path))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        QString::from(&value)
     }
 
     pub fn row_path(&self, row: i32) -> QString {

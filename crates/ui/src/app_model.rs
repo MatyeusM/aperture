@@ -101,6 +101,8 @@ impl AppController {
         self.as_mut().set_visible_count(count);
         self.as_mut().set_summary(QString::from(&summary));
         self.as_mut().set_loading(!done);
+        let revision = self.data_revision.wrapping_add(1);
+        self.as_mut().set_data_revision(revision);
     }
 }
 
