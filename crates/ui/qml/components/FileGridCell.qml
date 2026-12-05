@@ -2,8 +2,8 @@ import QtQuick
 import QtQuick.Controls
 import Aperture 1.0
 
-// One icon-view cell. Flow uses its implicitHeight to size the whole row,
-// so tall names push the row down instead of overlapping or being clipped.
+// One icon-view cell. GridView gives every cell a uniform height, so long
+// names are clipped to two lines and the full name stays in the tooltip.
 ItemDelegate {
     id: cell
 
@@ -24,6 +24,10 @@ ItemDelegate {
     property var selection: null
     property var contextMenu: null
     property var view: null
+    property string editingPath: ""
+
+    signal renameCommitted(string path, string name)
+    signal editCanceled()
 
     property bool dragStarted: false
     property bool pendingCtrlToggle: false
@@ -31,10 +35,7 @@ ItemDelegate {
 
     readonly property int cellWidth: (view && view.controller ? view.controller.iconSize : 96) + 72
     readonly property int visualSize: Math.round((view && view.controller ? view.controller.iconSize : 96) * 0.72)
-    readonly property bool webp: cell.name.toLowerCase().endsWith(".webp")
-
     width: cellWidth
-    implicitHeight: 4 + visualSize + 12 + nameText.implicitHeight + 4 + 20 + 4
 
     Accessible.name: cell.name + ", " + cell.kindLabel
     Accessible.description: cell.isDir ? qsTr("Folder") : cell.sizeLabel
@@ -59,28 +60,12 @@ ItemDelegate {
             width: cell.visualSize
             height: cell.visualSize
 
-            Image {
-                id: preview
-                anchors.bottom: parent.bottom
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: Math.min(parent.width, cell.visualSize)
-                height: width
-                source: cell.isImage && !cell.webp ? Paths.url(cell.path) : ""
-                sourceSize.width: width * 2
-                sourceSize.height: height * 2
-                fillMode: Image.PreserveAspectFit
-                asynchronous: true
-                smooth: true
-                visible: cell.isImage && status === Image.Ready
-            }
-
             AppIcon {
                 anchors.bottom: parent.bottom
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottomMargin: cell.customIcon.length
                     ? 0
                     : IconMetrics.baselineMargin(Icons.outline(cell.iconName)) * cell.visualSize / 24
-                visible: !preview.visible
                 name: Icons.outline(cell.iconName)
                 source: cell.customIcon
                 size: cell.visualSize
@@ -90,6 +75,7 @@ ItemDelegate {
 
         Text {
             id: nameText
+            visible: !renameLoader.active
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.leftMargin: Theme.spaceSm
@@ -101,10 +87,73 @@ ItemDelegate {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBase
             font.weight: Font.Medium
+            textFormat: Text.PlainText
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignTop
             wrapMode: Text.Wrap
-            maximumLineCount: 0
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            ToolTip.text: cell.name
+            ToolTip.visible: cellMouse.containsMouse
+            ToolTip.delay: 600
+        }
+
+        Loader {
+            id: renameLoader
+            active: cell.editingPath === cell.path
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: Theme.spaceSm
+            anchors.rightMargin: Theme.spaceSm
+            anchors.top: thumbnail.bottom
+            anchors.topMargin: 12
+
+            sourceComponent: Component {
+                TextField {
+                    width: renameLoader.width
+                    text: Paths.name(cell.path)
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBase
+                    color: Theme.text
+                    selectByMouse: true
+                    horizontalAlignment: TextInput.AlignHCenter
+                    Accessible.name: qsTr("Rename")
+                    property bool committing: false
+
+                    background: Item {
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 3
+                            height: 2
+                            color: Theme.focus
+                        }
+                    }
+
+                    Component.onCompleted: {
+                        forceActiveFocus();
+                        select(0, Paths.stem(cell.path).length);
+                    }
+
+                    Keys.onReturnPressed: commitName()
+                    Keys.onEscapePressed: cell.editCanceled()
+                    onActiveFocusChanged: {
+                        if (!activeFocus && !committing)
+                            cell.editCanceled();
+                    }
+
+                    function commitName() {
+                        var value = text.trim();
+                        if (!value) {
+                            cell.editCanceled();
+                            return;
+                        }
+                        committing = true;
+                        cell.renameCommitted(cell.path, value);
+                    }
+                }
+            }
         }
 
         Text {
@@ -119,6 +168,7 @@ ItemDelegate {
             color: Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBase
+            textFormat: Text.PlainText
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignTop
         }
@@ -135,11 +185,6 @@ ItemDelegate {
         Drag.proposedAction: cell.copyDrag ? Qt.CopyAction : Qt.MoveAction
         Drag.supportedActions: Qt.CopyAction | Qt.MoveAction
         Drag.dragType: Drag.Automatic
-        Drag.mimeData: ({
-            "text/uri-list": cell.selection ? cell.selection.uriText() : "",
-            "application/x-aperture-paths": cell.selection ? cell.selection.pathsText() : "",
-            "application/x-aperture-action": cell.copyDrag ? "copy" : "move"
-        })
 
         Drag.onActiveChanged: {
             if (dragGhost.Drag.active)
@@ -150,6 +195,7 @@ ItemDelegate {
     MouseArea {
         id: cellMouse
         anchors.fill: parent
+        enabled: cell.editingPath !== cell.path
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         drag.target: dragGhost
@@ -166,6 +212,13 @@ ItemDelegate {
                     && cell.selection.isSelected(cell.path);
                 if (!pendingCtrlToggle && cell.selection)
                     cell.selection.click(cell.index, cell.path, mouse.modifiers);
+                // Build the drag payload once at press, not on every selection
+                // change (which would rebuild strings for every visible cell).
+                dragGhost.Drag.mimeData = {
+                    "text/uri-list": cell.selection ? cell.selection.uriText() : "",
+                    "application/x-aperture-paths": cell.selection ? cell.selection.pathsText() : "",
+                    "application/x-aperture-action": cell.copyDrag ? "copy" : "move"
+                };
             }
             if (mouse.button === Qt.RightButton) {
                 if (cell.selection && !cell.selection.isSelected(cell.path))
@@ -173,6 +226,7 @@ ItemDelegate {
                 if (cell.contextMenu) {
                     cell.contextMenu.targetPath = cell.path;
                     cell.contextMenu.targetRow = cell.index;
+                    cell.contextMenu.targetIsArchive = cell.isArchive;
                     cell.contextMenu.popup();
                 }
             }

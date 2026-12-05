@@ -16,7 +16,25 @@ AppDialog {
     title: root.heading
     modal: true
     width: Math.min(440, (root.parent ? root.parent.width : 800) - 48)
-    standardButtons: Dialog.Ok | Dialog.Cancel
+    implicitWidth: 440
+    implicitHeight: 190
+
+    footer: RowLayout {
+        spacing: Theme.spaceSm
+        Layout.rightMargin: Theme.spaceMd
+        Layout.bottomMargin: Theme.spaceSm
+
+        Item { Layout.fillWidth: true }
+        DialogButton {
+            text: qsTr("Cancel")
+            onClicked: root.reject()
+        }
+        DialogButton {
+            text: qsTr("OK")
+            primary: true
+            onClicked: root.accept()
+        }
+    }
 
     background: Rectangle {
         color: Theme.surfaceRaised
@@ -53,6 +71,8 @@ AppDialog {
             color: Theme.text
             echoMode: root.echo
             selectByMouse: true
+            Keys.onReturnPressed: root.accept()
+            Keys.onEscapePressed: root.reject()
             background: Rectangle {
                 color: Theme.surface
                 border.width: 1

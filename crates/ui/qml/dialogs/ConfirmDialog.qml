@@ -16,6 +16,8 @@ AppDialog {
     title: root.heading
     modal: true
     width: Math.min(460, (root.parent ? root.parent.width : 800) - 48)
+    implicitWidth: 460
+    implicitHeight: 180
     standardButtons: Dialog.NoButton
 
     background: Rectangle {
@@ -45,20 +47,15 @@ AppDialog {
 
             Item { Layout.fillWidth: true }
 
-            Button {
+            DialogButton {
                 text: qsTr("Cancel")
-                flat: true
-                font.family: Theme.fontFamily
                 onClicked: root.reject()
             }
 
-            Button {
+            DialogButton {
                 text: root.actionLabel
-                font.family: Theme.fontFamily
-                palette.buttonText: root.destructive ? Theme.accentText : Theme.text
-                background: Rectangle {
-                    color: root.destructive ? Theme.danger : Theme.accent
-                }
+                primary: true
+                danger: root.destructive
                 onClicked: root.confirm()
             }
         }

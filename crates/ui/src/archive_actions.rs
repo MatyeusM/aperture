@@ -114,8 +114,17 @@ impl ArchiveModel {
         });
     }
 
-    pub fn extract_all(mut self: Pin<&mut Self>) {
+    pub fn extract_all(self: Pin<&mut Self>) {
         let path = PathBuf::from(self.archive_path.to_string());
+        self.extract_archive(path, false);
+    }
+
+    /// Extract a browser row into a uniquely named folder beside the archive.
+    pub fn extract_here(self: Pin<&mut Self>, path: cxx_qt_lib::QString) {
+        self.extract_archive(PathBuf::from(path.to_string()), true);
+    }
+
+    fn extract_archive(mut self: Pin<&mut Self>, path: PathBuf, browser_feedback: bool) {
         if path.as_os_str().is_empty() {
             return;
         }
@@ -130,14 +139,24 @@ impl ArchiveModel {
             let _ = thread.queue(move |mut object| match result {
                 Ok((destination, report)) => {
                     object.as_mut().set_extracting(false);
-                    object.as_mut().note_extract(
-                        format!("{} → {}", report.summary(), destination.display()),
-                        "info",
-                    );
+                    let message = format!("{} → {}", report.summary(), destination.display());
+                    object.as_mut().note_extract(message.clone(), "info");
+                    if browser_feedback {
+                        object.as_mut().extract_here_finished(
+                            cxx_qt_lib::QString::from(message.clone()),
+                            cxx_qt_lib::QString::from("info"),
+                        );
+                    }
                 }
                 Err(error) => {
                     object.as_mut().set_extracting(false);
                     object.as_mut().note_extract(error.to_string(), "error");
+                    if browser_feedback {
+                        object.as_mut().extract_here_finished(
+                            cxx_qt_lib::QString::from(error.to_string()),
+                            cxx_qt_lib::QString::from("error"),
+                        );
+                    }
                 }
             });
         });

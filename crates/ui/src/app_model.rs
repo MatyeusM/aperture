@@ -35,18 +35,16 @@ impl AppController {
         mut self: Pin<&mut Self>,
         entries: Vec<FileEntry>,
         hidden: usize,
-        total: u64,
+        _total: u64,
         done: bool,
         sort: SortKey,
         ascending: bool,
     ) {
-        let filtered = !self.filter.is_empty();
         let generation = self.generation.load(Ordering::SeqCst);
 
-        // Streamed batches may arrive before the old directory is cleared.
-        // Remove its rows once, right before the first new batch is inserted,
-        // so the content area never flashes empty.
-        if !done && !filtered && self.cleared_generation != generation {
+        // The first batch of a new generation replaces the old directory.
+        // Later batches append, including the final sorted one.
+        if self.cleared_generation != generation {
             let old = self.visible.len() as i32;
             if old > 0 {
                 unsafe {
@@ -67,70 +65,42 @@ impl AppController {
             }
         }
 
-        if done || filtered {
-            self.as_mut().rust_mut().cleared_generation = generation;
-            let before = self.visible.len() as i32;
-            unsafe {
-                if before > 0 {
-                    self.as_mut()
-                        .begin_remove_rows(&QModelIndex::default(), 0, before - 1);
-                }
-            }
-            {
-                let mut rust = self.as_mut().rust_mut();
-                rust.entries.clear();
-                rust.entries.extend(entries);
-                rust.hidden_count = hidden as i32;
-                if done {
-                    sort_entries(&mut rust.entries, sort, ascending);
-                }
-                rust.rebuild_visible();
-            }
-            unsafe {
-                if before > 0 {
-                    self.as_mut().end_remove_rows();
-                }
-            }
-            let count = self.visible.len() as i32;
-            if count > 0 {
-                unsafe {
-                    self.as_mut()
-                        .begin_insert_rows(&QModelIndex::default(), 0, count - 1);
-                    self.as_mut().end_insert_rows();
-                }
-            }
-            let summary = self.summary_text();
-            self.as_mut().set_hidden_count(hidden as i32);
-            self.as_mut().set_visible_count(count);
-            self.as_mut().set_summary(QString::from(&summary));
-            self.as_mut().set_loading(!done);
-            let _ = total;
-            return;
-        }
-
-        let count = entries.len() as i32;
-        if count == 0 {
-            self.as_mut().set_hidden_count(hidden as i32);
-            return;
-        }
-        let start = self.visible.len() as i32;
-        let end = start + count - 1;
-        unsafe {
-            self.as_mut()
-                .begin_insert_rows(&QModelIndex::default(), start, end);
-        }
-        {
+        if done {
+            // Sorting reorders every row, so reset once instead of emitting
+            // thousands of move signals for a large directory.
             let mut rust = self.as_mut().rust_mut();
             rust.entries.extend(entries);
             rust.hidden_count = hidden as i32;
+            sort_entries(&mut rust.entries, sort, ascending);
             rust.rebuild_visible();
+            unsafe {
+                self.as_mut().begin_reset_model();
+                self.as_mut().end_reset_model();
+            }
+        } else {
+            let before = self.visible.len() as i32;
+            {
+                let mut rust = self.as_mut().rust_mut();
+                rust.entries.extend(entries);
+                rust.hidden_count = hidden as i32;
+                rust.rebuild_visible();
+            }
+            let after = self.visible.len() as i32;
+            if after > before {
+                unsafe {
+                    self.as_mut()
+                        .begin_insert_rows(&QModelIndex::default(), before, after - 1);
+                    self.as_mut().end_insert_rows();
+                }
+            }
         }
-        unsafe {
-            self.as_mut().end_insert_rows();
-        }
-        let visible = self.visible.len() as i32;
+
+        let count = self.visible.len() as i32;
+        let summary = self.summary_text();
         self.as_mut().set_hidden_count(hidden as i32);
-        self.as_mut().set_visible_count(visible);
+        self.as_mut().set_visible_count(count);
+        self.as_mut().set_summary(QString::from(&summary));
+        self.as_mut().set_loading(!done);
     }
 }
 

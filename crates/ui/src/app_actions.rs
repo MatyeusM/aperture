@@ -87,6 +87,7 @@ impl AppController {
         is_dir: bool,
         is_image: bool,
         is_archive: bool,
+        is_executable: bool,
     ) {
         let text = path.to_string();
         if text.is_empty() {
@@ -100,6 +101,14 @@ impl AppController {
             self.as_mut().request_open_archive(path);
         } else {
             let target = PathBuf::from(text);
+            if is_executable {
+                self.as_mut().spawn_op(
+                    move || aperture_core::ops::launch_executable(&target),
+                    None,
+                    false,
+                );
+                return;
+            }
             self.as_mut().spawn_op(
                 move || aperture_core::ops::open_external(&target),
                 None,
@@ -211,6 +220,11 @@ impl AppController {
             .is_some_and(|entry| entry.kind == aperture_core::entry::FileKind::Archive)
     }
 
+    pub fn row_is_executable(&self, row: i32) -> bool {
+        self.entry_at(row)
+            .is_some_and(|entry| entry.kind == aperture_core::entry::FileKind::Executable)
+    }
+
     pub fn open_row(mut self: Pin<&mut Self>, row: i32) {
         let Some(entry) = self.entry_at(row).cloned() else {
             return;
@@ -218,8 +232,9 @@ impl AppController {
         let path = QString::from(entry.path.to_string_lossy().as_ref());
         let is_image = entry.kind == aperture_core::entry::FileKind::Image;
         let is_archive = entry.kind == aperture_core::entry::FileKind::Archive;
+        let is_executable = entry.kind == aperture_core::entry::FileKind::Executable;
         self.as_mut()
-            .open_path(path, entry.is_dir, is_image, is_archive);
+            .open_path(path, entry.is_dir, is_image, is_archive, is_executable);
     }
 
     pub fn sort_by(mut self: Pin<&mut Self>, key: i32) {

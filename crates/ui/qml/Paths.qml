@@ -30,6 +30,12 @@ QtObject {
         return at < 0 ? text : text.slice(at + 1);
     }
 
+    function stem(path) {
+        var text = name(path);
+        var at = text.lastIndexOf(".");
+        return at > 0 ? text.slice(0, at) : text;
+    }
+
     function parent(path) {
         var text = String(path || "").replace(/\/+$/, "");
         var at = text.lastIndexOf("/");

@@ -54,8 +54,8 @@ ApplicationWindow {
                 id: browserPage
                 controller: browser
                 archive: archive
-                onRequestNewFolder: dialogs.newFolder()
-                onRequestRename: function(path) { dialogs.rename(path); }
+                onRequestNewFolder: browserPage.startNewFolder()
+                onRequestRename: function(path) { browserPage.startRename(path) }
                 onRequestDelete: function(paths, permanent) { dialogs.remove(paths, permanent); }
                 onRequestProperties: dialogs.properties()
                 onRequestShortcuts: dialogs.shortcuts()
@@ -68,6 +68,7 @@ ApplicationWindow {
                     browser.restoreAllTrash();
                     browserPage.clearSelection();
                 }
+                onRequestExtractHere: function(path) { archive.extractHere(path); }
             }
 
             ArchivePage {
@@ -99,8 +100,6 @@ ApplicationWindow {
         controller: browser
         archive: archive
 
-        onNewFolderAccepted: function(name) { browser.newFolder(name); }
-        onRenameAccepted: function(path, name) { browser.renamePath(path, name); }
         onDeleteAccepted: function(paths, permanent) {
             if (permanent)
                 browser.deletePaths(paths);
@@ -132,6 +131,7 @@ ApplicationWindow {
         function onRequestOpenImage(path) { TabsModel.openImage(path); }
         function onRequestOpenFile(path) { browser.openExternal(path); }
         function onRequestOpenArchive(path) { TabsModel.openArchive(path); }
+        function onExtractHereFinished(message, kind) { browser.notify(message, kind); }
     }
 
     function syncTab() {
@@ -164,11 +164,9 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Right"; enabled: TabsModel.activeKind === "browser"; onActivated: browser.goForward() }
     Shortcut { sequence: "Alt+Up"; enabled: TabsModel.activeKind === "browser"; onActivated: browser.goUp() }
     Shortcut { sequence: "Backspace"; enabled: TabsModel.activeKind === "browser"; onActivated: browser.goUp() }
-    Shortcut { sequence: "Ctrl+Shift+N"; enabled: TabsModel.activeKind === "browser"; onActivated: dialogs.newFolder() }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: TabsModel.activeKind === "browser"; onActivated: browserPage.startNewFolder() }
     Shortcut { sequence: "Delete"; enabled: TabsModel.activeKind === "browser"; onActivated: browserPage.trashSelection() }
     Shortcut { sequence: "Shift+Delete"; enabled: TabsModel.activeKind === "browser"; onActivated: browserPage.deleteSelection() }
-    Shortcut { sequence: "Ctrl+R"; enabled: TabsModel.activeKind === "browser"; onActivated: browser.reload() }
-    Shortcut { sequence: "F5"; enabled: TabsModel.activeKind === "browser"; onActivated: browser.reload() }
     Shortcut { sequence: "Ctrl+A"; enabled: TabsModel.activeKind === "browser"; onActivated: browserPage.selectAll() }
     Shortcut { sequence: "Ctrl+C"; enabled: TabsModel.activeKind === "browser"; onActivated: browserPage.copySelection(false) }
     Shortcut { sequence: "Ctrl+X"; enabled: TabsModel.activeKind === "browser"; onActivated: browserPage.copySelection(true) }
@@ -176,11 +174,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+C"; enabled: TabsModel.activeKind === "image"; onActivated: viewer.copy() }
     Shortcut { sequence: "Left"; enabled: TabsModel.activeKind === "image"; onActivated: viewer.previous() }
     Shortcut { sequence: "Right"; enabled: TabsModel.activeKind === "image"; onActivated: viewer.next() }
-    Shortcut { sequence: "F2"; enabled: TabsModel.activeKind === "browser"; onActivated: {
-            if (browserPage.selectedPath)
-                dialogs.rename(browserPage.selectedPath);
-        }
-    }
+    Shortcut { sequence: "F2"; enabled: TabsModel.activeKind === "browser"; onActivated: browserPage.startRename(browserPage.selectedPath) }
     Shortcut {
         sequence: "Escape"
         onActivated: {

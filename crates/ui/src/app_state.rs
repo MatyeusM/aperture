@@ -52,6 +52,7 @@ pub struct AppControllerRust {
     pub(crate) properties_visible: bool,
     pub(crate) filter_text: QString,
 
+    pub(crate) watcher: Option<aperture_core::watch::FolderWatcher>,
     pub(crate) current: PathBuf,
     pub(crate) back: Vec<PathBuf>,
     pub(crate) forward: Vec<PathBuf>,
@@ -125,6 +126,7 @@ impl Default for AppControllerRust {
             properties_text: QString::default(),
             properties_visible: false,
             filter_text: QString::default(),
+            watcher: None,
             current,
             back: Vec::new(),
             forward: Vec::new(),

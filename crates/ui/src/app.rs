@@ -98,6 +98,7 @@ pub mod qobject {
             is_dir: bool,
             is_image: bool,
             is_archive: bool,
+            is_executable: bool,
         );
 
         #[qinvokable]
@@ -135,6 +136,9 @@ pub mod qobject {
 
         #[qinvokable]
         fn row_is_archive(self: &AppController, row: i32) -> bool;
+
+        #[qinvokable]
+        fn row_is_executable(self: &AppController, row: i32) -> bool;
 
         #[qinvokable]
         fn open_row(self: Pin<&mut Self>, row: i32);

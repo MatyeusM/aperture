@@ -9,14 +9,21 @@ ListView {
     property var controller: null
     property var selection: null
     property var contextMenu: null
+    property string editingPath: ""
+    property bool editingNewFolder: false
     property bool compact: root.width < 900
     property int rowPx: 38
+
+    signal renameCommitted(string path, string name)
+    signal newFolderCommitted(string name)
+    signal editCanceled()
 
     model: root.controller
     clip: true
     focus: true
     activeFocusOnTab: true
     currentIndex: -1
+    reuseItems: true
     boundsMovement: Flickable.StopAtBounds
 
     function move(delta) {
@@ -93,13 +100,63 @@ ListView {
             }
 
             Text {
+                visible: root.editingPath !== row.path
                 text: row.name
                 color: Theme.text
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBase
                 font.weight: Font.Medium
+                textFormat: Text.PlainText
                 elide: Text.ElideRight
                 Layout.fillWidth: true
+            }
+
+            TextField {
+                id: renameField
+                visible: root.editingPath === row.path
+                Layout.fillWidth: true
+                text: Paths.name(row.path)
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBase
+                color: Theme.text
+                selectByMouse: true
+                Accessible.name: qsTr("Rename")
+                property bool committing: false
+
+                background: Item {
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 3
+                        height: 2
+                        color: Theme.focus
+                    }
+                }
+
+                onVisibleChanged: {
+                    if (visible) {
+                        forceActiveFocus();
+                        select(0, Paths.stem(row.path).length);
+                    }
+                }
+
+                Keys.onReturnPressed: commitName()
+                Keys.onEscapePressed: root.editCanceled()
+                onActiveFocusChanged: {
+                    if (!activeFocus && !committing && visible)
+                        root.editCanceled();
+                }
+
+                function commitName() {
+                    var value = text.trim();
+                    if (!value) {
+                        root.editCanceled();
+                        return;
+                    }
+                    committing = true;
+                    root.renameCommitted(row.path, value);
+                }
             }
 
             Text {
@@ -148,11 +205,6 @@ ListView {
             Drag.proposedAction: row.copyDrag ? Qt.CopyAction : Qt.MoveAction
             Drag.supportedActions: Qt.CopyAction | Qt.MoveAction
             Drag.dragType: Drag.Automatic
-            Drag.mimeData: ({
-                "text/uri-list": root.selection ? root.selection.uriText() : "",
-                "application/x-aperture-paths": root.selection ? root.selection.pathsText() : "",
-                "application/x-aperture-action": row.copyDrag ? "copy" : "move"
-            })
 
             Drag.onActiveChanged: {
                 if (dragGhost.Drag.active)
@@ -163,6 +215,7 @@ ListView {
         MouseArea {
             id: mouse
             anchors.fill: parent
+            enabled: root.editingPath !== row.path && !root.editingNewFolder
             hoverEnabled: true
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             drag.target: dragGhost
@@ -180,6 +233,11 @@ ListView {
                         && root.selection.isSelected(row.path);
                     if (!pendingCtrlToggle && root.selection)
                         root.selection.click(row.index, row.path, mouse.modifiers);
+                    dragGhost.Drag.mimeData = {
+                        "text/uri-list": root.selection ? root.selection.uriText() : "",
+                        "application/x-aperture-paths": root.selection ? root.selection.pathsText() : "",
+                        "application/x-aperture-action": row.copyDrag ? "copy" : "move"
+                    };
                 }
                 if (mouse.button === Qt.RightButton) {
                     if (root.selection && !root.selection.isSelected(row.path))
@@ -187,6 +245,7 @@ ListView {
                     if (root.contextMenu) {
                         root.contextMenu.targetPath = row.path;
                         root.contextMenu.targetRow = row.index;
+                        root.contextMenu.targetIsArchive = row.isArchive;
                         root.contextMenu.popup();
                     }
                 }
@@ -208,6 +267,88 @@ ListView {
                 if (mouse.button === Qt.LeftButton)
                     root.controller.openRow(row.index);
             }
+        }
+    }
+
+    // A phantom first row for creating a folder in place. Empty input cancels.
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: root.rowPx
+        z: 10
+        visible: root.editingNewFolder
+        color: Theme.selection
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Theme.spaceSm
+            anchors.rightMargin: Theme.spaceSm
+            spacing: Theme.spaceSm
+
+            AppIcon {
+                name: "folder-outline"
+                size: 20
+                tint: Theme.text
+            }
+
+            TextField {
+                id: newFolderField
+                Layout.fillWidth: true
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBase
+                color: Theme.text
+                selectByMouse: true
+                Accessible.name: qsTr("New folder name")
+                property bool committing: false
+
+                background: Rectangle {
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: newFolderField.activeFocus ? Theme.focus : Theme.border
+                }
+
+                onVisibleChanged: {
+                    if (visible) {
+                        text = "";
+                        forceActiveFocus();
+                    }
+                }
+
+                Keys.onReturnPressed: commitNewFolder()
+                Keys.onEscapePressed: root.editCanceled()
+                onActiveFocusChanged: {
+                    if (!activeFocus && !committing && visible)
+                        root.editCanceled();
+                }
+
+                function commitNewFolder() {
+                    var value = text.trim();
+                    if (!value) {
+                        root.editCanceled();
+                        return;
+                    }
+                    committing = true;
+                    root.newFolderCommitted(value);
+                }
+            }
+        }
+    }
+
+    // Let Flickable's kinetic engine do the smoothing: animating contentY
+    // directly stutters in very large directories such as /usr/bin.
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.NoButton
+        z: 2
+
+        onWheel: function(event) {
+            var delta = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y;
+            if (event.inverted)
+                delta = -delta;
+            var max = Math.max(0, root.contentHeight - root.height);
+            root.contentY = Math.min(max, Math.max(0, root.contentY - delta * 12));
+            event.accepted = true;
         }
     }
 }

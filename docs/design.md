@@ -87,8 +87,8 @@ the current location.
 subtle selection fill.
 
 **Icons** is the default on desktop environments and is the app’s only image
-grid. A responsive grid with large thumbnails — 96 px by default, selectable at
-64, 96, or 128 px. Image files render real previews; other files use their MDI
+grid. A responsive grid with large icons — 96 px by default, selectable at
+64, 96, or 128 px. Every file uses its MDI
 type icon. Cells have two-line names and a small size label; a 96 px cell is
 roughly 168×150 px.
 
@@ -141,7 +141,6 @@ and must always be paired with `Font.Medium` weight; regular-weight text uses
 | `Delete` | move to trash |
 | `Shift+Delete` | delete permanently |
 | `Ctrl+Shift+N` | new folder |
-| `Ctrl+R` / `F5` | refresh |
 | `Ctrl+A` | select all |
 | `Escape` | close overlay or viewer tab |
 | `?` | keyboard shortcuts |
@@ -152,8 +151,8 @@ In the image viewer:
 | --- | --- |
 | `Left` / `Right` | previous / next image |
 | `+` / `-` / wheel | zoom in / out |
-| `0` | fit to window |
-| `1` | actual size (100%) |
+| `Ctrl+wheel` | zoom around the pointer; 100% is a zoom step |
+| `0` | fit to window, the minimum zoom |
 | `Ctrl+C` | copy the image as PNG |
 | `Escape` | close the viewer tab |
 

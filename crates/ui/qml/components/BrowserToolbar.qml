@@ -68,12 +68,6 @@ RowLayout {
         homePath: root.controller ? root.controller.homePath : ""
     }
 
-    IconButton {
-        iconName: "refresh"
-        label: qsTr("Refresh")
-        onClicked: root.controller.reload()
-    }
-
     TextField {
         id: filterField
         visible: root.filterExpanded

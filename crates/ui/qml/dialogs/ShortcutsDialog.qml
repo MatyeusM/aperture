@@ -10,7 +10,16 @@ AppDialog {
     modal: true
     width: Math.min(720, (root.parent ? root.parent.width : 800) - 48)
     height: Math.min(640, (root.parent ? root.parent.height : 800) - 48)
-    standardButtons: Dialog.Close
+    footer: RowLayout {
+        Layout.rightMargin: Theme.spaceMd
+        Layout.bottomMargin: Theme.spaceSm
+        Item { Layout.fillWidth: true }
+        DialogButton {
+            text: qsTr("Close")
+            primary: true
+            onClicked: root.reject()
+        }
+    }
 
     background: Rectangle {
         color: Theme.surfaceRaised
@@ -30,15 +39,15 @@ AppDialog {
         ["F2", qsTr("Rename")],
         ["Delete / Shift+Delete", qsTr("Move to trash / delete permanently")],
         ["Ctrl+Shift+N", qsTr("New folder")],
-        ["Ctrl+R / F5", qsTr("Refresh")],
         ["Ctrl+A", qsTr("Select all")],
         ["Ctrl+C / Ctrl+X / Ctrl+V", qsTr("Copy / cut / paste")],
         ["Ctrl + drag", qsTr("Copy instead of move (hold during drag)")],
         ["Escape", qsTr("Close overlay or viewer tab")],
         ["?", qsTr("Show this dialog")],
         ["Viewer: Left / Right", qsTr("Previous / next image")],
-        ["Viewer: wheel, + / -", qsTr("Zoom in and out")],
-        ["Viewer: 0 / 1", qsTr("Fit to window / actual size")],
+        ["Viewer: wheel, + / -", qsTr("Zoom in and out (fit is the minimum)")],
+        ["Viewer: Ctrl+wheel", qsTr("Zoom around the pointer")],
+        ["Viewer: 0", qsTr("Fit to window (minimum zoom)")],
         ["Viewer: Ctrl+C", qsTr("Copy image")]
     ]
 

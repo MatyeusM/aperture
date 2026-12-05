@@ -16,10 +16,13 @@ Item {
     signal requestEmptyTrash()
     signal requestRestore(var paths)
     signal requestRestoreAll()
+    signal requestExtractHere(string path)
 
     property bool waiting: false
     property bool showLoadingBar: false
     property string selectedPath: selection.firstPath()
+    property string editingPath: ""
+    property bool editingNewFolder: false
 
     SelectionState {
         id: selection
@@ -62,7 +65,7 @@ Item {
     // stays visually quiet. Slow volumes still show it after 300 ms.
     Timer {
         id: loadingBarTimer
-        interval: 300
+        interval: 150
         onTriggered: root.showLoadingBar = root.controller && root.controller.loading
     }
 
@@ -199,19 +202,29 @@ Item {
                         controller: root.controller
                         selection: selection
                         contextMenu: fileMenu
+                        editingPath: root.editingPath
+                        editingNewFolder: root.editingNewFolder
+                        onRenameCommitted: function(path, name) { root.commitRename(path, name) }
+                        onNewFolderCommitted: function(name) { root.commitNewFolder(name) }
+                        onEditCanceled: root.cancelEdit()
                     }
 
                     FileGridView {
                         controller: root.controller
                         selection: selection
                         contextMenu: fileMenu
+                        editingPath: root.editingPath
+                        editingNewFolder: root.editingNewFolder
+                        onRenameCommitted: function(path, name) { root.commitRename(path, name) }
+                        onNewFolderCommitted: function(name) { root.commitNewFolder(name) }
+                        onEditCanceled: root.cancelEdit()
                     }
                 }
 
                 EmptyState {
                     anchors.fill: parent
                     controller: root.controller
-                    onRequestNewFolder: root.requestNewFolder()
+                    onRequestNewFolder: root.startNewFolder()
                     onRequestHiddenToggle: root.controller.toggleHidden()
                 }
 
@@ -292,9 +305,11 @@ Item {
         id: fileMenu
         property string targetPath: ""
         property int targetRow: -1
+        property bool targetIsArchive: false
 
         MenuItem { text: qsTr("Open"); onTriggered: root.controller.openRow(fileMenu.targetRow) }
         MenuItem { text: qsTr("Open with default application"); onTriggered: root.controller.openExternal(fileMenu.targetPath) }
+        MenuItem { text: qsTr("Extract here…"); visible: fileMenu.targetIsArchive; onTriggered: root.requestExtractHere(fileMenu.targetPath) }
         MenuSeparator {}
         MenuItem { text: qsTr("Cut"); onTriggered: root.controller.copyPaths(visiblePaths(), true) }
         MenuItem { text: qsTr("Copy"); onTriggered: root.controller.copyPaths(visiblePaths(), false) }
@@ -307,7 +322,7 @@ Item {
                 selection.clear();
             }
         } }
-        MenuItem { text: qsTr("Rename"); visible: !(root.controller && root.controller.isTrash); onTriggered: root.requestRename(fileMenu.targetPath) }
+        MenuItem { text: qsTr("Rename"); visible: !(root.controller && root.controller.isTrash); onTriggered: root.startRename(fileMenu.targetPath) }
         MenuItem { text: qsTr("Move to trash"); visible: !(root.controller && root.controller.isTrash); onTriggered: {
             var paths = visiblePaths();
             if (paths.length) {
@@ -328,11 +343,10 @@ Item {
 
     AppMenu {
         id: emptyMenu
-        MenuItem { text: qsTr("New folder"); onTriggered: root.requestNewFolder() }
+        MenuItem { text: qsTr("New folder"); onTriggered: root.startNewFolder() }
         MenuItem { text: qsTr("Paste"); enabled: root.controller && root.controller.clipboardCount > 0; onTriggered: root.controller.paste() }
         MenuSeparator {}
         MenuItem { text: qsTr("Select all"); onTriggered: selection.selectAll() }
-        MenuItem { text: qsTr("Refresh"); onTriggered: root.controller.reload() }
         MenuItem { text: qsTr("Open terminal here"); onTriggered: root.controller.openTerminal() }
     }
 
@@ -390,6 +404,36 @@ Item {
         if (!paths.length)
             return;
         root.requestDelete(paths, true);
+        selection.clear();
+    }
+
+    function startRename(path) {
+        if (!path || !root.controller)
+            return;
+        root.editingNewFolder = false;
+        root.editingPath = path;
+    }
+
+    function startNewFolder() {
+        if (!root.controller)
+            return;
+        root.editingPath = "";
+        root.editingNewFolder = true;
+    }
+
+    function commitRename(path, name) {
+        root.controller.renamePath(path, name);
+        root.cancelEdit();
+    }
+
+    function commitNewFolder(name) {
+        root.controller.newFolder(name);
+        root.cancelEdit();
+    }
+
+    function cancelEdit() {
+        root.editingPath = "";
+        root.editingNewFolder = false;
         selection.clear();
     }
 

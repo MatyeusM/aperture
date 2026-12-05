@@ -28,10 +28,10 @@ This document is the product scope. `docs/roadmap.md` tracks delivery;
 - at narrow widths hide kind, then modified, then size;
 - click a column header to sort; show the direction.
 
-**Icons view** is the large-thumbnail view:
+**Icons view** is the large-icon view:
 
 - default icon size 96 px; settings offer 64 / 96 / 128;
-- image files render real thumbnails, other files use their MDI type icon;
+- every file uses its MDI type icon; image previews are deferred;
 - two-line names with a small size label;
 - responsive grid.
 
@@ -55,7 +55,9 @@ installed applications.
     the session has one;
   - **Devices** — mounted local drives with a free-space summary; network
     places are deferred and unmounted drives are not listed in v1;
-- breadcrumbs, back, forward, up, refresh, and `Ctrl+L` path entry;
+- breadcrumbs, back, forward, up, and `Ctrl+L` path entry; changes in the
+  current folder are watched and reload automatically, so there is no refresh
+  button;
 - **navigation never waits for storage**: the new path and loading state appear
   immediately, entries stream in batches, and Back/Up/`Ctrl+L` stay usable
   while a scan is in flight;
@@ -95,8 +97,9 @@ installed applications.
 
 **Watcher**
 
-- watch the current directory only, debounce events, and refresh while
-  preserving selection and scroll position.
+- watch the current directory only (non-recursive), debounce changes, and
+  reload automatically; selection and scroll position are not preserved
+  across those reloads yet.
 
 ### Archives
 
@@ -161,7 +164,7 @@ These are wanted eventually but are not part of v1:
 - undo journal;
 - overwrite/conflict dialog (v1 keeps both);
 - drag out of archives;
-- PDF and document previews;
+- image, PDF and document previews (hover previews considered first);
 - packaging and portal integration.
 
 ## Explicit non-goals

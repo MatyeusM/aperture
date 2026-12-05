@@ -67,6 +67,10 @@ pub mod qobject {
         #[qinvokable]
         fn extract_all(self: Pin<&mut Self>);
 
+        /// Extract an archive from the browser into a sibling folder.
+        #[qinvokable]
+        fn extract_here(self: Pin<&mut Self>, path: QString);
+
         #[qinvokable]
         fn clear_message(self: Pin<&mut Self>);
 
@@ -85,6 +89,10 @@ pub mod qobject {
 
         #[qsignal]
         fn request_open_archive(self: Pin<&mut Self>, path: QString);
+
+        /// Browser-triggered "Extract here" result, shown in the browser toast.
+        #[qsignal]
+        fn extract_here_finished(self: Pin<&mut Self>, message: QString, kind: QString);
 
         /// Copy selected archive entries into a directory on disk.
         #[qinvokable]

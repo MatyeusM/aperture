@@ -20,7 +20,7 @@ Item {
     Image {
         id: glyph
         anchors.fill: parent
-        source: custom ? root.source : Icons.url(root.name)
+        source: custom ? "" : Icons.url(root.name)
         sourceSize.width: root.size * 2
         sourceSize.height: root.size * 2
         fillMode: Image.PreserveAspectFit

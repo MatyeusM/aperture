@@ -18,6 +18,7 @@ pub mod settings;
 pub mod sort;
 pub mod system;
 pub mod theme;
+pub mod watch;
 
 pub use desktop::DesktopEntry;
 pub use devices::Device;

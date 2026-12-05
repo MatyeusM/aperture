@@ -18,7 +18,7 @@
 - [x] cxx-qt bridge and QML module scaffolding
 - [ ] one browser tab per window; deduplicated archive and image tabs
 - [ ] list view with sortable columns
-- [ ] icons view with large image thumbnails
+- [ ] icons view with large type icons
 - [ ] places and mounted-devices sidebar, breadcrumbs, back/forward/up, path
       entry, filter
 - [ ] streaming, cancellable navigation with a slow-volume state
@@ -27,7 +27,7 @@
 - [ ] rename, new folder, trash delete, permanent delete, trash restore, properties
 - [ ] open with default app, open terminal here, copy path/name
 - [ ] drag and drop: internal move/copy, external drops, drag out
-- [ ] current-directory watcher with debounced refresh
+- [x] current-directory watcher with debounced refresh
 - [ ] browsable archives with internal navigation and extraction
 - [ ] single-image viewer with zoom, pan, previous/next, copy image
 - [ ] theme loading, hot reload, and the Edit theme action
@@ -45,7 +45,7 @@
 - [ ] opening files directly from archives
 - [ ] undo journal
 - [ ] overwrite/conflict dialog
-- [ ] PDF and document previews
+- [ ] hover previews, then image, PDF and document previews
 - [ ] packaging and portal integration
 
 ## Explicit non-goals

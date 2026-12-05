@@ -22,8 +22,9 @@ impl AppController {
 
     pub fn cancel_load(mut self: Pin<&mut Self>) {
         {
-            let rust = self.as_mut().rust_mut();
+            let mut rust = self.as_mut().rust_mut();
             rust.generation.fetch_add(1, Ordering::SeqCst);
+            rust.watcher = None;
         }
         self.as_mut().set_loading(false);
         self.as_mut()
@@ -49,6 +50,23 @@ impl AppController {
             let can_up = path.parent().is_some();
             (token, options, can_back, can_forward, can_up)
         };
+
+        // Watch only the current directory. A new navigation replaces the old
+        // watcher; stale events are discarded by the generation check.
+        let watch_thread = thread.clone();
+        let watch_generation = generation.clone();
+        let watcher = aperture_core::watch::FolderWatcher::start(&path, move || {
+            let worker = watch_thread.clone();
+            let watched = watch_generation.clone();
+            let _ = worker.queue(move |mut object| {
+                if watched.load(Ordering::SeqCst) != token {
+                    return;
+                }
+                object.as_mut().reload();
+            });
+        })
+        .ok();
+        self.as_mut().rust_mut().watcher = watcher;
 
         // Keep the current rows until the first batch of the new directory
         // arrives. `apply_batch` removes them in one go, so the view does not
@@ -101,7 +119,11 @@ impl AppController {
 
                 if !flushed {
                     pending.extend(batch.entries);
-                    let ready = batch.done || started.elapsed() >= Duration::from_millis(120);
+                    // Cap the initial buffer so a large, fast directory still
+                    // streams in chunks instead of one huge model insertion.
+                    let ready = batch.done
+                        || pending.len() >= 256
+                        || started.elapsed() >= Duration::from_millis(120);
                     if !ready {
                         continue;
                     }

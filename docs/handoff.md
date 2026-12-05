@@ -62,23 +62,11 @@ have only been polished in spots. Do not treat the current appearance as final:
 - Window chrome for stacking desktops (title bar, controls, resize handles)
   needs a real design pass; only tiling-WM behavior has been observed.
 
-## Open question — image thumbnails in the icons view
+## Icons view previews — deferred
 
-The user is **considering removing file previews** (e.g. PNG/WebP thumbnails
-in the icons view) because they feel the previews do not add much. No decision
-yet: they want to keep using the app for a while first. Do not remove them
-without a follow-up; if they go, `FileGridCell.qml`'s `Image` preview path and
-the WebP preview conversion usage should be revisited together.
-
-## Known visual artifact — grey line under the toolbar
-
-On folder change a 1–2 px line sweeps left-to-right between the toolbar and
-the content. This is the indeterminate loading bar in `BrowserPage.qml`: a
-full-width track colored `Theme.border` with a moving accent third. It is not
-a layout bug — the row is intentionally kept at a fixed 2 px height and only
-its opacity changes. If it stays distracting, remove the track `Rectangle`
-(or make it transparent) and keep only a subtle accent, or drop the
-indeterminate animation entirely.
+Image previews in the icons view have been removed: every file uses its MDI
+type icon. Hover previews are a possible future feature. The WebP conversion
+in `image_convert.rs` is still required by the image viewer; do not remove it.
 
 ## Functional gaps still open
 

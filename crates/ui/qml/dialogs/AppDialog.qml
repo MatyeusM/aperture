@@ -4,6 +4,11 @@ import Aperture 1.0
 
 // Shared dialog chrome: header, footer, and content all use the app palette.
 Dialog {
+    // Without an explicit implicit size the Basic style collapses content to
+    // the title and footer, clipping prompts and text fields.
+    implicitWidth: 460
+    implicitHeight: 220
+
     palette.window: Theme.surfaceRaised
     palette.windowText: Theme.text
     palette.base: Theme.surface

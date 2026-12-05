@@ -12,7 +12,19 @@ AppDialog {
     visible: !!(controller && controller.propertiesVisible)
     modal: true
     width: Math.min(520, (root.parent ? root.parent.width : 800) - 48)
-    standardButtons: Dialog.Close
+    implicitWidth: 520
+    implicitHeight: 340
+
+    footer: RowLayout {
+        Layout.rightMargin: Theme.spaceMd
+        Layout.bottomMargin: Theme.spaceSm
+        Item { Layout.fillWidth: true }
+        DialogButton {
+            text: qsTr("Close")
+            primary: true
+            onClicked: root.reject()
+        }
+    }
 
     background: Rectangle {
         color: Theme.surfaceRaised

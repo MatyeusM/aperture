@@ -13,6 +13,8 @@ Item {
     property real fitScale: 1
     property real offsetX: 0
     property real offsetY: 0
+    property bool ctrlHeld: false
+    readonly property real actualZoom: root.fitScale > 0 ? 1 / root.fitScale : 1
 
     focus: true
 
@@ -26,19 +28,41 @@ Item {
         );
     }
 
+    // Fit is the floor: zoom 1 shows the whole image, larger values enlarge it.
+    // 100% is always a step, so zooming crosses it instead of skipping past it.
+    function zoomAt(factor, px, py) {
+        if (root.fitScale <= 0)
+            return;
+        var next = root.zoom * factor;
+        var actual = root.actualZoom;
+        if (root.zoom < actual && next >= actual)
+            next = actual;
+        else if (root.zoom > actual && next <= actual)
+            next = actual;
+        next = Math.min(Math.max(next, 1), 8);
+        if (next === root.zoom)
+            return;
+        var ratio = next / root.zoom;
+        var dx = px - canvas.width / 2 - root.offsetX;
+        var dy = py - canvas.height / 2 - root.offsetY;
+        // Keep the image point under (px, py) in place.
+        root.offsetX -= dx * (ratio - 1);
+        root.offsetY -= dy * (ratio - 1);
+        if (next === 1) {
+            root.offsetX = 0;
+            root.offsetY = 0;
+        }
+        root.zoom = next;
+    }
+
     function zoomIn() {
-        root.zoom = Math.min(root.zoom * 1.25, 8);
+        zoomAt(1.25, canvas.width / 2, canvas.height / 2);
     }
     function zoomOut() {
-        root.zoom = Math.max(root.zoom / 1.25, 0.1);
+        zoomAt(1 / 1.25, canvas.width / 2, canvas.height / 2);
     }
     function fit() {
         root.zoom = 1;
-        root.offsetX = 0;
-        root.offsetY = 0;
-    }
-    function actualSize() {
-        root.zoom = root.fitScale > 0 ? 1 / root.fitScale : 1;
         root.offsetX = 0;
         root.offsetY = 0;
     }
@@ -138,17 +162,6 @@ Item {
                     onClicked: root.fit()
                 }
 
-                Button {
-                    text: "1:1"
-                    flat: true
-                    padding: 4
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBase
-                    palette.buttonText: Theme.textMuted
-                    Accessible.name: qsTr("Actual size")
-                    onClicked: root.actualSize()
-                }
-
                 IconButton {
                     iconName: "content-copy"
                     label: qsTr("Copy image")
@@ -192,19 +205,33 @@ Item {
                 }
             }
 
-            WheelHandler {
-                id: wheel
-                target: null
+            MouseArea {
+                id: wheelArea
+                anchors.fill: parent
+                acceptedButtons: Qt.NoButton
+                hoverEnabled: true
+
                 onWheel: function(event) {
                     if (Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)) {
                         if (event.angleDelta.x > 0 && root.model)
                             root.model.previous();
                         else if (root.model)
                             root.model.next();
-                    } else if (event.angleDelta.y > 0) {
-                        root.zoomIn();
-                    } else {
-                        root.zoomOut();
+                        event.accepted = true;
+                        return;
+                    }
+
+                    var delta = event.angleDelta.y !== 0
+                        ? event.angleDelta.y : event.pixelDelta.y;
+                    if (event.inverted)
+                        delta = -delta;
+                    var ctrl = root.ctrlHeld || (event.modifiers & Qt.ControlModifier);
+                    if (delta > 0) {
+                        if (ctrl) root.zoomAt(1.25, event.x, event.y);
+                        else root.zoomIn();
+                    } else if (delta < 0) {
+                        if (ctrl) root.zoomAt(1 / 1.25, event.x, event.y);
+                        else root.zoomOut();
                     }
                     event.accepted = true;
                 }
@@ -213,6 +240,8 @@ Item {
             DragHandler {
                 id: pan
                 target: null
+                enabled: root.zoom > 1
+
                 property real startX: 0
                 property real startY: 0
                 onActiveChanged: {
@@ -262,9 +291,18 @@ Item {
         kind: root.model ? root.model.messageKind : "info"
     }
 
+    Keys.onReleased: function(event) {
+        if (event.key === Qt.Key_Control)
+            root.ctrlHeld = false;
+    }
+
     Keys.onPressed: function(event) {
         if (!root.model)
             return;
+        if (event.key === Qt.Key_Control) {
+            root.ctrlHeld = true;
+            return;
+        }
         switch (event.key) {
         case Qt.Key_Left:
             root.model.previous();
@@ -281,9 +319,6 @@ Item {
             break;
         case Qt.Key_0:
             root.fit();
-            break;
-        case Qt.Key_1:
-            root.actualSize();
             break;
         default:
             return;

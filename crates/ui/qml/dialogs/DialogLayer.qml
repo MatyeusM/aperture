@@ -12,35 +12,13 @@ Item {
     property var controller: null
     property var archive: null
 
-    signal newFolderAccepted(string name)
-    signal renameAccepted(string path, string name)
     signal deleteAccepted(var paths, bool permanent)
     signal passwordAccepted(string text)
     signal emptyTrashAccepted()
 
     property string inputMode: ""
-    property string inputPath: ""
     property string confirmMode: ""
     property var confirmPaths: []
-
-    function newFolder() {
-        root.inputMode = "folder";
-        input.heading = qsTr("New folder");
-        input.prompt = qsTr("Folder name");
-        input.initial = "";
-        input.echo = TextInput.Normal;
-        input.open();
-    }
-
-    function rename(path) {
-        root.inputMode = "rename";
-        root.inputPath = path;
-        input.heading = qsTr("Rename");
-        input.prompt = qsTr("New name");
-        input.initial = Paths.name(path);
-        input.echo = TextInput.Normal;
-        input.open();
-    }
 
     function password() {
         root.inputMode = "password";
@@ -85,11 +63,7 @@ Item {
     TextInputDialog {
         id: input
         onSubmit: function(text) {
-            if (root.inputMode === "folder")
-                root.newFolderAccepted(text);
-            else if (root.inputMode === "rename")
-                root.renameAccepted(root.inputPath, text);
-            else if (root.inputMode === "password")
+            if (root.inputMode === "password")
                 root.passwordAccepted(text);
         }
     }

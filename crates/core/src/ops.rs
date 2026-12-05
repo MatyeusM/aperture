@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::error::FsError;
 
@@ -141,6 +141,23 @@ pub fn delete_permanent(paths: &[PathBuf]) -> Result<(), FsError> {
 pub fn open_external(path: &Path) -> Result<(), FsError> {
     open::that_detached(path)
         .map_err(|error| FsError::message(format!("Could not open “{}”: {error}", path.display())))
+}
+
+/// Launch an executable directly instead of handing it to the desktop MIME
+/// opener. AppImages need this: no handler is registered for them, so
+/// `xdg-open` would offer to download the file in a browser.
+pub fn launch_executable(path: &Path) -> Result<(), FsError> {
+    let mut command = Command::new(path);
+    if let Some(parent) = path.parent() {
+        command.current_dir(parent);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| FsError::io(path, error))
 }
 
 /// Open the user's terminal in `dir`. Uses `$TERMINAL` first, then common
@@ -411,6 +428,16 @@ mod tests {
             ))
         );
         assert_eq!(trash_info_path(Path::new("/")), None);
+    }
+
+    #[test]
+    fn launches_an_executable_script_directly() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("run-me");
+        fs::write(&script, b"#!/bin/sh\nexit 0\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        launch_executable(&script).unwrap();
     }
 
     #[test]
