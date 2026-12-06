@@ -18,6 +18,11 @@ ListView {
     readonly property int columnCount: Math.max(1, Math.floor(root.width / gridCellWidth))
     readonly property int rowCount: root.controller
         ? Math.ceil(root.controller.visibleCount / root.columnCount) : 0
+    // Real rows grow with wrapped names, but this one-line bound is the
+    // minimum, so it is the safe base for any viewport maths.
+    readonly property int minRowHeight: 4
+        + Math.round((root.controller ? root.controller.iconSize : 96) * 0.72)
+        + 12 + 22 + 4 + 20 + 4
 
     signal renameCommitted(string path, string name)
     signal newFolderCommitted(string name)
@@ -37,18 +42,75 @@ ListView {
     focus: true
     activeFocusOnTab: true
     reuseItems: true
+    cacheBuffer: 0
+    keyNavigationEnabled: false
     boundsMovement: Flickable.StopAtBounds
 
+    Connections {
+        target: root.controller
+        function onPathChanged() {
+            snapAnim.stop();
+            root.contentY = 0;
+            root.currentIndex = -1;
+            root.snapTargetRow = 0;
+        }
+    }
+
+    property int snapTargetRow: 0
+    property bool snapping: false
+
+
+    NumberAnimation {
+        id: snapAnim
+        target: root
+        property: "contentY"
+        duration: Theme.duration(Theme.fastMs)
+        easing.type: Easing.OutCubic
+        onFinished: root.snapping = false
+    }
+
+
+    function scrollRows(direction) {
+        var base = root.snapTargetRow;
+        root.snapTargetRow = Math.max(0, Math.min(root.count - 1, base + direction));
+
+        var from = root.contentY;
+        root.positionViewAtIndex(root.snapTargetRow, ListView.Beginning);
+        var to = root.contentY;
+        root.contentY = from;
+
+        snapAnim.stop();
+        snapAnim.from = from;
+        snapAnim.to = to;
+        root.snapping = true;
+        snapAnim.restart();
+    }
+
     function move(delta) {
+        // Arrow keys follow the single selected item; with no selection or a
+        // multi-selection there is nothing unambiguous to move from.
         var count = root.controller ? root.controller.visibleCount : 0;
-        if (!count)
+        if (!count || !root.selection || root.selection.count !== 1)
             return;
-        var next = root.currentIndex < 0 ? 0 : root.currentIndex + delta;
-        next = Math.max(0, Math.min(count - 1, next));
+
+        var current = root.currentIndex;
+        if (current < 0 || current >= count) {
+            var selected = root.selection.firstPath();
+            for (var i = 0; i < count; i++) {
+                if (root.controller.rowPath(i) === selected) {
+                    current = i;
+                    break;
+                }
+            }
+        }
+        if (current < 0)
+            return;
+
+        var next = Math.max(0, Math.min(count - 1, current + delta));
         root.currentIndex = next;
-        if (root.selection)
-            root.selection.setSingle(next, root.controller.rowPath(next));
-        root.positionViewAtIndex(Math.floor(next / root.columnCount), ListView.Contain);
+        root.selection.setSingle(next, root.controller.rowPath(next));
+        root.snapTargetRow = Math.floor(next / root.columnCount);
+        root.positionViewAtIndex(root.snapTargetRow, ListView.Contain);
     }
 
     Keys.onUpPressed: {
@@ -89,6 +151,7 @@ ListView {
             delegate: FileGridCell {
                 width: root.gridCellWidth
                 flatIndex: row.rowIndex * root.columnCount + index
+                modelRevision: root.controller ? root.controller.dataRevision : 0
                 view: root
                 controller: root.controller
                 selection: root.selection
@@ -182,8 +245,9 @@ ListView {
             var delta = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y;
             if (event.inverted)
                 delta = -delta;
-            var max = Math.max(0, root.contentHeight - root.height);
-            root.contentY = Math.min(max, Math.max(0, root.contentY - delta * 12));
+            if (delta === 0)
+                return;
+            root.scrollRows(delta > 0 ? -1 : 1);
             event.accepted = true;
         }
     }

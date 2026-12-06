@@ -35,7 +35,7 @@ impl AppController {
         mut self: Pin<&mut Self>,
         entries: Vec<FileEntry>,
         hidden: usize,
-        _total: u64,
+        total: u64,
         done: bool,
         sort: SortKey,
         ascending: bool,
@@ -68,13 +68,26 @@ impl AppController {
         if done {
             // Sorting reorders every row, so reset once instead of emitting
             // thousands of move signals for a large directory.
-            let mut rust = self.as_mut().rust_mut();
-            rust.entries.extend(entries);
-            rust.hidden_count = hidden as i32;
-            sort_entries(&mut rust.entries, sort, ascending);
-            rust.rebuild_visible();
             unsafe {
                 self.as_mut().begin_reset_model();
+            }
+            {
+                let mut rust = self.as_mut().rust_mut();
+                rust.entries.extend(entries);
+                rust.hidden_count = hidden as i32;
+                sort_entries(&mut rust.entries, sort, ascending);
+                rust.rebuild_visible();
+                rust.listing_cache = Some((
+                    rust.options.clone(),
+                    aperture_core::listing::DirectoryListing {
+                        path: rust.current.clone(),
+                        entries: rust.entries.clone(),
+                        hidden_count: hidden,
+                        total_size: total,
+                    },
+                ));
+            }
+            unsafe {
                 self.as_mut().end_reset_model();
             }
         } else {

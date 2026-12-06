@@ -87,6 +87,10 @@ pub mod qobject {
         #[qinvokable]
         fn reload(self: Pin<&mut Self>);
 
+        /// Re-read quietly from the watcher; only reload if contents changed.
+        #[qinvokable]
+        fn quiet_reload(self: Pin<&mut Self>);
+
         /// Abandon the in-flight scan without touching the disk.
         #[qinvokable]
         fn cancel_load(self: Pin<&mut Self>);
@@ -130,6 +134,11 @@ pub mod qobject {
         /// FileEntry role names; booleans are returned as "1" / "0".
         #[qinvokable]
         fn cell_data(self: &AppController, index: i32, field: QString) -> QString;
+
+        /// Selection mirrored into the model so cell bindings refresh when it
+        /// changes, without a QML-side selection object going stale.
+        #[qinvokable]
+        fn set_selection_paths(self: Pin<&mut Self>, paths: &QStringList);
 
         #[qinvokable]
         fn row_path(self: &AppController, row: i32) -> QString;

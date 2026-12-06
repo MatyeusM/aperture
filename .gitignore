@@ -22,6 +22,7 @@ __pycache__/
 /assets/icons/mdi-all/
 /crates/ui/qml/IconMetrics.qml
 
-# Local runtime state and scratch captures
+# Local runtime state, scratch captures, and reference clones
 /.cache/
 *.log
+/references/

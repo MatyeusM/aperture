@@ -4,11 +4,12 @@ use core::pin::Pin;
 use std::path::{Path, PathBuf};
 
 use aperture_core::settings::{ThemeMode, ViewMode};
-use cxx_qt::CxxQtType;
-use cxx_qt_lib::QString;
+use cxx_qt::{CxxQtType, Threading};
+use cxx_qt_lib::{QString, QStringList};
+use std::sync::atomic::Ordering;
 
 use crate::app::qobject::AppController;
-use crate::shared::{sort_key_from_index, update_settings};
+use crate::shared::{sort_key_from_index, to_paths, update_settings};
 
 /// Compare paths without touching the filesystem. Collapses redundant
 /// separators and `.` components so clicking the current place is a no-op.
@@ -79,6 +80,32 @@ impl AppController {
     pub fn reload(self: Pin<&mut Self>) {
         let path = self.current.clone();
         self.start_load(path, false);
+    }
+
+    /// A watcher event: re-list off-thread and only touch the model if the
+    /// folder really changed. Writing to a log file then causes no flicker.
+    pub fn quiet_reload(self: Pin<&mut Self>) {
+        let path = self.current.clone();
+        let options = self.options.clone();
+        let previous = self.entries.clone();
+        let generation = self.generation.clone();
+        let token = generation.load(Ordering::SeqCst);
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let changed = match aperture_core::listing::read_directory(&path, &options) {
+                Ok(listing) => !aperture_core::listing::same_listing(&previous, &listing.entries),
+                Err(_) => true,
+            };
+            if !changed {
+                return;
+            }
+            let _ = thread.queue(move |mut object| {
+                if generation.load(Ordering::SeqCst) != token {
+                    return;
+                }
+                object.as_mut().reload();
+            });
+        });
     }
 
     pub fn open_path(
@@ -202,6 +229,16 @@ impl AppController {
         update_settings(|settings| settings.sidebar_visible = value);
     }
 
+    pub fn set_selection_paths(mut self: Pin<&mut Self>, paths: &QStringList) {
+        let paths = to_paths(paths);
+        let revision = self.data_revision.wrapping_add(1);
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.selection_paths = paths.into_iter().collect();
+        }
+        self.as_mut().set_data_revision(revision);
+    }
+
     pub fn cell_data(&self, index: i32, field: QString) -> QString {
         let Some(row_index) = self.visible.get(index as usize) else {
             return QString::default();
@@ -214,6 +251,7 @@ impl AppController {
             "path" => entry.path.to_string_lossy().into_owned(),
             "isDir" => entry.is_dir.to_string(),
             "isArchive" => (entry.kind == aperture_core::entry::FileKind::Archive).to_string(),
+            "selected" => self.selection_paths.contains(&entry.path).to_string(),
             "sizeLabel" => {
                 if entry.is_dir {
                     String::new()

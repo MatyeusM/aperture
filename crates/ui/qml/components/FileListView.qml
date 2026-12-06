@@ -24,7 +24,49 @@ ListView {
     activeFocusOnTab: true
     currentIndex: -1
     reuseItems: true
+    cacheBuffer: 0
+    keyNavigationEnabled: false
     boundsMovement: Flickable.StopAtBounds
+
+    Connections {
+        target: root.controller
+        function onPathChanged() {
+            snapAnim.stop();
+            root.contentY = 0;
+            root.currentIndex = -1;
+            root.snapTargetRow = 0;
+        }
+    }
+
+    property int snapTargetRow: 0
+    property bool snapping: false
+
+
+    NumberAnimation {
+        id: snapAnim
+        target: root
+        property: "contentY"
+        duration: Theme.duration(Theme.fastMs)
+        easing.type: Easing.OutCubic
+        onFinished: root.snapping = false
+    }
+
+
+    function scrollRows(direction) {
+        var base = root.snapTargetRow;
+        root.snapTargetRow = Math.max(0, Math.min(root.count - 1, base + direction));
+
+        var from = root.contentY;
+        root.positionViewAtIndex(root.snapTargetRow, ListView.Beginning);
+        var to = root.contentY;
+        root.contentY = from;
+
+        snapAnim.stop();
+        snapAnim.from = from;
+        snapAnim.to = to;
+        root.snapping = true;
+        snapAnim.restart();
+    }
 
     function move(delta) {
         var count = root.count;
@@ -33,6 +75,7 @@ ListView {
         var next = root.currentIndex < 0 ? 0 : root.currentIndex + delta;
         next = Math.max(0, Math.min(count - 1, next));
         root.currentIndex = next;
+        root.snapTargetRow = next;
         root.positionViewAtIndex(next, ListView.Contain);
         if (root.selection)
             root.selection.setSingle(next, root.controller.rowPath(next));
@@ -346,8 +389,9 @@ ListView {
             var delta = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y;
             if (event.inverted)
                 delta = -delta;
-            var max = Math.max(0, root.contentHeight - root.height);
-            root.contentY = Math.min(max, Math.max(0, root.contentY - delta * 12));
+            if (delta === 0)
+                return;
+            root.scrollRows(delta > 0 ? -1 : 1);
             event.accepted = true;
         }
     }

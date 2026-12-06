@@ -9,6 +9,7 @@ ItemDelegate {
 
     property var view: null
     property int flatIndex: -1
+    property int modelRevision: 0
 
     property string name: view ? view.cellValue(flatIndex, "name") : ""
     property string path: view ? view.cellValue(flatIndex, "path") : ""
@@ -35,16 +36,23 @@ ItemDelegate {
     width: view ? view.gridCellWidth : 168
     implicitHeight: 4 + visualSize + 12 + nameText.implicitHeight + 4 + 20 + 4
 
+    readonly property bool selectedItem: {
+        // Reading the revision forces re-evaluation on every selection change.
+        cell.modelRevision;
+        return !!cell.selection && cell.selection.isSelected(cell.path);
+    }
+
     Accessible.name: cell.name + ", " + cell.kindLabel
     Accessible.description: cell.isDir ? qsTr("Folder") : cell.sizeLabel
-    Accessible.selected: cell.selection && cell.selection.isSelected(cell.path)
+    Accessible.selected: cell.selectedItem
 
     background: Rectangle {
         anchors.fill: parent
-        color: cell.Accessible.selected ? Theme.selection
+        color: cell.selectedItem ? Theme.selection
             : cellMouse.containsMouse ? Theme.surfaceRaised : "transparent"
-        border.width: cell.activeFocus ? 2 : 0
-        border.color: Theme.focus
+        // No focus outline: the selected cell is the focus indicator.
+        border.width: cell.selectedItem ? 1 : 0
+        border.color: Theme.accent
     }
 
     contentItem: Item {
@@ -90,9 +98,6 @@ ItemDelegate {
             verticalAlignment: Text.AlignTop
             wrapMode: Text.Wrap
             maximumLineCount: 0
-            ToolTip.text: cell.name
-            ToolTip.visible: cellMouse.containsMouse
-            ToolTip.delay: 600
         }
 
         Loader {

@@ -30,6 +30,14 @@ Item {
     }
 
     Connections {
+        target: selection
+        function onChanged() {
+            if (root.controller)
+                root.controller.setSelectionPaths(selection.paths());
+        }
+    }
+
+    Connections {
         target: root.controller
         function onLoadingChanged() {
             if (!root.controller) {

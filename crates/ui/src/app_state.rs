@@ -54,6 +54,11 @@ pub struct AppControllerRust {
     pub(crate) filter_text: QString,
 
     pub(crate) watcher: Option<aperture_core::watch::FolderWatcher>,
+    pub(crate) selection_paths: std::collections::HashSet<std::path::PathBuf>,
+    pub(crate) listing_cache: Option<(
+        aperture_core::listing::ListingOptions,
+        aperture_core::listing::DirectoryListing,
+    )>,
     pub(crate) current: PathBuf,
     pub(crate) back: Vec<PathBuf>,
     pub(crate) forward: Vec<PathBuf>,
@@ -129,6 +134,8 @@ impl Default for AppControllerRust {
             properties_visible: false,
             filter_text: QString::default(),
             watcher: None,
+            selection_paths: std::collections::HashSet::new(),
+            listing_cache: None,
             current,
             back: Vec::new(),
             forward: Vec::new(),

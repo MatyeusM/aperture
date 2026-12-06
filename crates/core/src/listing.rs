@@ -176,6 +176,25 @@ impl DirectoryListing {
     }
 }
 
+/// Whether two listings describe the same folder contents. Used to avoid a
+/// model reset when a re-read finds nothing changed.
+pub fn same_listing(a: &[FileEntry], b: &[FileEntry]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).all(|(left, right)| {
+        left.path == right.path
+            && left.name == right.name
+            && left.is_dir == right.is_dir
+            && left.size == right.size
+            && left.modified == right.modified
+            && left.kind == right.kind
+            && left.icon == right.icon
+            && left.description == right.description
+            && left.hidden == right.hidden
+    })
+}
+
 /// Read and sort one directory in one call.
 ///
 /// This is a convenience wrapper around [`DirectoryScanner`] for tests and
@@ -247,6 +266,20 @@ mod tests {
         .unwrap();
         assert_eq!(listing.entries.len(), 1);
         assert!(listing.entries[0].hidden);
+    }
+
+    #[test]
+    fn unchanged_listings_compare_equal() {
+        let dir = tempfile::tempdir().unwrap();
+        File::create(dir.path().join("a.txt")).unwrap();
+        File::create(dir.path().join("b.txt")).unwrap();
+        let first = read_directory(dir.path(), &ListingOptions::default()).unwrap();
+        let second = read_directory(dir.path(), &ListingOptions::default()).unwrap();
+        assert!(same_listing(&first.entries, &second.entries));
+
+        std::fs::write(dir.path().join("c.txt"), b"new").unwrap();
+        let third = read_directory(dir.path(), &ListingOptions::default()).unwrap();
+        assert!(!same_listing(&first.entries, &third.entries));
     }
 
     #[test]

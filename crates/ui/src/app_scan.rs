@@ -62,7 +62,7 @@ impl AppController {
                 if watched.load(Ordering::SeqCst) != token {
                     return;
                 }
-                object.as_mut().reload();
+                object.as_mut().quiet_reload();
             });
         })
         .ok();
@@ -89,8 +89,38 @@ impl AppController {
             .set_is_trash(aperture_core::places::is_trash_files_dir(&path));
         update_settings(|settings| settings.last_path = Some(path.clone()));
 
+        // Folio-style snapshot: show the remembered listing immediately, then
+        // revalidate it in the background. A re-read that finds the same
+        // contents leaves the model untouched, so navigation never blinks.
+        let cached = {
+            let this = self.as_ref();
+            let rust = this.rust();
+            rust.listing_cache
+                .as_ref()
+                .filter(|(cached_options, listing)| {
+                    listing.path == path
+                        && cached_options.show_hidden == options.show_hidden
+                        && cached_options.hide_desktop == options.hide_desktop
+                        && cached_options.sort == options.sort
+                        && cached_options.ascending == options.ascending
+                })
+                .map(|(_, listing)| listing.clone())
+        };
+        if let Some(listing) = &cached {
+            self.as_mut().apply_batch(
+                listing.entries.clone(),
+                listing.hidden_count,
+                listing.total_size,
+                true,
+                options.sort,
+                options.ascending,
+            );
+            self.as_mut().set_loading(true);
+        }
+
         let sort = options.sort;
         let ascending = options.ascending;
+        let cached_entries = cached.as_ref().map(|listing| listing.entries.clone());
         std::thread::spawn(move || {
             let mut scanner = match DirectoryScanner::open(&path, &options) {
                 Ok(scanner) => scanner,
@@ -109,6 +139,7 @@ impl AppController {
 
             let started = Instant::now();
             let mut pending = Vec::new();
+            let mut all_entries = Vec::new();
             let mut flushed = false;
 
             loop {
@@ -116,6 +147,7 @@ impl AppController {
                     return;
                 }
                 let batch = scanner.next_batch(128);
+                all_entries.extend(batch.entries.iter().cloned());
 
                 if !flushed {
                     pending.extend(batch.entries);
@@ -134,6 +166,21 @@ impl AppController {
                     let hidden = batch.hidden_count;
                     let total = batch.total_size;
                     let done = batch.done;
+                    if done
+                        && cached_entries.as_ref().is_some_and(|cached| {
+                            aperture_core::listing::same_listing(cached, &all_entries)
+                        })
+                    {
+                        let worker = thread.clone();
+                        let stale = generation.clone();
+                        let _ = worker.queue(move |mut object| {
+                            if stale.load(Ordering::SeqCst) != token {
+                                return;
+                            }
+                            object.as_mut().set_loading(false);
+                        });
+                        return;
+                    }
                     let worker = thread.clone();
                     let stale = generation.clone();
                     if worker
@@ -158,6 +205,21 @@ impl AppController {
                     let hidden = batch.hidden_count;
                     let total = batch.total_size;
                     let done = batch.done;
+                    if done
+                        && cached_entries.as_ref().is_some_and(|cached| {
+                            aperture_core::listing::same_listing(cached, &all_entries)
+                        })
+                    {
+                        let worker = thread.clone();
+                        let stale = generation.clone();
+                        let _ = worker.queue(move |mut object| {
+                            if stale.load(Ordering::SeqCst) != token {
+                                return;
+                            }
+                            object.as_mut().set_loading(false);
+                        });
+                        return;
+                    }
                     let worker = thread.clone();
                     let stale = generation.clone();
                     if worker
