@@ -53,35 +53,36 @@ ListView {
             root.contentY = 0;
             root.currentIndex = -1;
             root.snapTargetRow = 0;
+            root.snapTargetY = 0;
         }
     }
 
     property int snapTargetRow: 0
+    property real snapTargetY: 0
     property bool snapping: false
-
 
     NumberAnimation {
         id: snapAnim
         target: root
         property: "contentY"
-        duration: Theme.duration(Theme.fastMs)
+        duration: 110
         easing.type: Easing.OutCubic
         onFinished: root.snapping = false
     }
 
-
+    // Folio's KineticScroll: accumulate notches into one target and ease to
+    // it. Variable-height rows are deliberately measured with the one-line
+    // minimum, so no positionViewAtIndex is needed during the animation.
     function scrollRows(direction) {
-        var base = root.snapTargetRow;
-        root.snapTargetRow = Math.max(0, Math.min(root.count - 1, base + direction));
-
+        var max = Math.max(0, root.contentHeight - root.height);
         var from = root.contentY;
-        root.positionViewAtIndex(root.snapTargetRow, ListView.Beginning);
-        var to = root.contentY;
-        root.contentY = from;
+        var base = root.snapping ? root.snapTargetY : from;
+        root.snapTargetY = Math.min(max, Math.max(0, base + direction * root.minRowHeight));
+        root.snapTargetRow = Math.max(0, root.snapTargetRow + direction);
 
         snapAnim.stop();
         snapAnim.from = from;
-        snapAnim.to = to;
+        snapAnim.to = root.snapTargetY;
         root.snapping = true;
         snapAnim.restart();
     }
@@ -110,7 +111,10 @@ ListView {
         root.currentIndex = next;
         root.selection.setSingle(next, root.controller.rowPath(next));
         root.snapTargetRow = Math.floor(next / root.columnCount);
+        snapAnim.stop();
         root.positionViewAtIndex(root.snapTargetRow, ListView.Contain);
+        root.snapTargetY = root.contentY;
+        root.snapping = false;
     }
 
     Keys.onUpPressed: {
@@ -149,6 +153,7 @@ ListView {
                 : 0
 
             delegate: FileGridCell {
+                itemCount: root.cellValue(row.rowIndex * root.columnCount + index, "itemCount")
                 width: root.gridCellWidth
                 flatIndex: row.rowIndex * root.columnCount + index
                 modelRevision: root.controller ? root.controller.dataRevision : 0

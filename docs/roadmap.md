@@ -46,7 +46,17 @@
 - [ ] undo journal
 - [ ] overwrite/conflict dialog
 - [ ] hover previews, then image, PDF and document previews
+- [ ] folder child counts, with a bounded fast pass and streamed `dataChanged`
 - [ ] packaging and portal integration
+
+## Known issues / TODO
+
+- **Wheel row snapping is unreliable.** Both views move one row per notch and
+  animate to `ListView.Beginning`, but after a couple of notches the scroll
+  drops out of snapping. Replace the QML `NumberAnimation` approach with an
+  event filter like Folio's `KineticScroll`: accumulate wheel deltas into a
+  target row, ease `contentY` to that row, and keep accumulating while an
+  animation is in flight.
 
 ## Explicit non-goals
 

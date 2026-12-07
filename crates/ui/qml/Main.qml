@@ -28,7 +28,10 @@ ApplicationWindow {
 
     AppController {
         id: browser
-        Component.onCompleted: start()
+        Component.onCompleted: {
+            start();
+            watchSettings();
+        }
     }
 
     ArchiveModel { id: archive }

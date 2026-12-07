@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 
 use crate::error::FsError;
 
@@ -175,6 +176,7 @@ pub fn open_terminal(dir: &Path) -> Result<(), FsError> {
         }
     }
     for terminal in [
+        "xdg-terminal-exec",
         "kitty",
         "ghostty",
         "alacritty",
@@ -190,7 +192,12 @@ pub fn open_terminal(dir: &Path) -> Result<(), FsError> {
 
     let mut last_error = None;
     for terminal in candidates {
-        match Command::new(&terminal).current_dir(dir).spawn() {
+        let mut command = Command::new(&terminal);
+        command.current_dir(dir);
+        if terminal == "xdg-terminal-exec" {
+            command.arg(format!("--dir={}", dir.display()));
+        }
+        match command.spawn() {
             Ok(_) => return Ok(()),
             Err(error) => last_error = Some(error),
         }
@@ -225,31 +232,78 @@ pub fn default_extract_dir(archive: &Path) -> PathBuf {
     unique_path(&parent.join(stem))
 }
 
-/// Append ` (2)`, ` (3)`, … until the path does not exist.
+/// A dangling symlink still occupies its name, so `exists()` is not enough.
+fn taken(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// Split a filename into stem and suffix, keeping compound suffixes like
+/// `.tar.gz` intact when inserting a collision number.
+fn name_parts(name: &str) -> (&str, &str) {
+    let lower = name.to_ascii_lowercase();
+    for suffix in [
+        ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2", ".tzst", ".zip",
+        ".7z", ".rar", ".tar",
+    ] {
+        if lower.ends_with(suffix) && name.len() > suffix.len() {
+            return (&name[..name.len() - suffix.len()], suffix);
+        }
+    }
+    match name.rfind('.') {
+        Some(at) if at > 0 => (&name[..at], &name[at..]),
+        _ => (name, ""),
+    }
+}
+
+/// Append ` (2)`, ` (3)`, … before the suffix until the name is free.
 pub fn unique_path(base: &Path) -> PathBuf {
-    if !base.exists() {
+    if !taken(base) {
         return base.to_path_buf();
     }
+    let Some(name) = base.file_name().and_then(|name| name.to_str()) else {
+        return base.to_path_buf();
+    };
+    let (stem, suffix) = name_parts(name);
     let parent = base.parent().unwrap_or_else(|| Path::new("."));
-    let stem = base
-        .file_stem()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "item".into());
-    let extension = base
-        .extension()
-        .map(|ext| ext.to_string_lossy().into_owned());
 
     for index in 2..10_000 {
-        let name = match &extension {
-            Some(extension) => format!("{stem} ({index}).{extension}"),
-            None => format!("{stem} ({index})"),
-        };
-        let candidate = parent.join(name);
-        if !candidate.exists() {
+        let candidate = parent.join(format!("{stem} ({index}){suffix}"));
+        if !taken(&candidate) {
             return candidate;
         }
     }
     base.to_path_buf()
+}
+
+/// Shared progress state for one file operation. The worker updates the
+/// atomics; the Qt thread only reads them, so no filesystem work happens
+/// there.
+#[derive(Default)]
+pub struct Job {
+    pub cancelled: AtomicBool,
+    pub done: AtomicI32,
+    pub total: AtomicI32,
+    pub bytes: AtomicI64,
+    pub total_bytes: AtomicI64,
+}
+
+impl Job {
+    /// -1 means indeterminate (measuring, or a single item).
+    pub fn progress(&self) -> f64 {
+        let bytes = self.total_bytes.load(Ordering::Relaxed);
+        if bytes > 0 {
+            return self.bytes.load(Ordering::Relaxed) as f64 / bytes as f64;
+        }
+        let total = self.total.load(Ordering::Relaxed);
+        if total > 1 {
+            return self.done.load(Ordering::Relaxed) as f64 / total as f64;
+        }
+        -1.0
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
 }
 
 /// Copy or move multiple sources into a destination directory.
@@ -265,8 +319,35 @@ pub fn transfer(
         return Err(FsError::NotADirectory(destination.to_path_buf()));
     }
 
+    transfer_with(sources, destination, move_items, &Job::default())
+}
+
+/// `transfer` with a progress/cancellation handle.
+pub fn transfer_with(
+    sources: &[PathBuf],
+    destination: &Path,
+    move_items: bool,
+    job: &Job,
+) -> Result<Vec<PathBuf>, FsError> {
+    if !destination.is_dir() {
+        return Err(FsError::NotADirectory(destination.to_path_buf()));
+    }
+    job.total.store(sources.len() as i32, Ordering::Relaxed);
+    if !move_items {
+        let total: u64 = sources
+            .iter()
+            .filter_map(|source| fs::metadata(source).ok())
+            .filter(|metadata| metadata.is_file())
+            .map(|metadata| metadata.len())
+            .sum();
+        job.total_bytes.store(total as i64, Ordering::Relaxed);
+    }
+
     let mut created = Vec::new();
     for source in sources {
+        if job.is_cancelled() {
+            return Err(FsError::message("Operation cancelled"));
+        }
         // Moving an item back onto its own folder is a no-op. Copying there is
         // meaningful and keeps both files via the numbered name. A destination
         // inside the source would recurse for copies, so always skip that.
@@ -282,26 +363,30 @@ pub fn transfer(
         let target = unique_path(&destination.join(name));
 
         if move_items {
-            move_path(source, &target)?;
+            move_path(source, &target, job)?;
         } else {
-            copy_recursive(source, &target)?;
+            copy_recursive(source, &target, job)?;
         }
+        job.done.fetch_add(1, Ordering::Relaxed);
         created.push(target);
     }
     Ok(created)
 }
 
-fn move_path(source: &Path, target: &Path) -> Result<(), FsError> {
+fn move_path(source: &Path, target: &Path, job: &Job) -> Result<(), FsError> {
     match fs::rename(source, target) {
         Ok(()) => Ok(()),
         Err(_) => {
-            copy_recursive(source, target)?;
+            copy_recursive(source, target, job)?;
             remove_recursive(source)
         }
     }
 }
 
-fn copy_recursive(source: &Path, target: &Path) -> Result<(), FsError> {
+fn copy_recursive(source: &Path, target: &Path, job: &Job) -> Result<(), FsError> {
+    if job.is_cancelled() {
+        return Err(FsError::message("Operation cancelled"));
+    }
     let metadata = fs::symlink_metadata(source).map_err(|error| FsError::io(source, error))?;
 
     if metadata.file_type().is_symlink() {
@@ -318,12 +403,13 @@ fn copy_recursive(source: &Path, target: &Path) -> Result<(), FsError> {
         for child in fs::read_dir(source).map_err(|error| FsError::io(source, error))? {
             let child = child.map_err(|error| FsError::io(source, error))?;
             let child_target = target.join(child.file_name());
-            copy_recursive(&child.path(), &child_target)?;
+            copy_recursive(&child.path(), &child_target, job)?;
         }
         return Ok(());
     }
 
-    fs::copy(source, target).map_err(|error| FsError::io(source, error))?;
+    let copied = fs::copy(source, target).map_err(|error| FsError::io(source, error))?;
+    job.bytes.fetch_add(copied as i64, Ordering::Relaxed);
     Ok(())
 }
 
@@ -392,6 +478,18 @@ mod tests {
 
         let second = transfer(&[source], &destination, false).unwrap();
         assert_eq!(second[0], destination.join("source (2)"));
+    }
+
+    #[test]
+    fn collision_names_keep_compound_suffixes_and_dangling_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("photos.tar.gz");
+        File::create(&archive).unwrap();
+        assert_eq!(unique_path(&archive), dir.path().join("photos (2).tar.gz"));
+
+        let link = dir.path().join("stale.txt");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &link).unwrap();
+        assert_eq!(unique_path(&link), dir.path().join("stale (2).txt"));
     }
 
     #[test]

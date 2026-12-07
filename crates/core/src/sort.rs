@@ -100,6 +100,7 @@ mod tests {
             icon: "file",
             custom_icon: None,
             description: "file",
+            item_count: None,
         }
     }
 

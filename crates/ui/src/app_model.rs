@@ -29,6 +29,7 @@ const ROLE_IS_IMAGE: i32 = 0x010D;
 const ROLE_IS_ARCHIVE: i32 = 0x010E;
 const ROLE_EXTENSION: i32 = 0x010F;
 const ROLE_IS_DESKTOP: i32 = 0x0110;
+pub(crate) const ROLE_ITEM_COUNT: i32 = 0x0111;
 
 impl AppController {
     pub(crate) fn apply_batch(
@@ -43,8 +44,10 @@ impl AppController {
         let generation = self.generation.load(Ordering::SeqCst);
 
         // The first batch of a new generation replaces the old directory.
-        // Later batches append, including the final sorted one.
-        if self.cleared_generation != generation {
+        // A cached snapshot also has to be replaced by the first streamed
+        // batch, otherwise its rows would be appended twice.
+        let clear = self.cleared_generation != generation || self.cache_applied;
+        if clear {
             let old = self.visible.len() as i32;
             if old > 0 {
                 unsafe {
@@ -57,6 +60,7 @@ impl AppController {
                 rust.entries.clear();
                 rust.visible.clear();
                 rust.cleared_generation = generation;
+                rust.cache_applied = false;
             }
             if old > 0 {
                 unsafe {
@@ -77,15 +81,16 @@ impl AppController {
                 rust.hidden_count = hidden as i32;
                 sort_entries(&mut rust.entries, sort, ascending);
                 rust.rebuild_visible();
-                rust.listing_cache = Some((
-                    rust.options.clone(),
-                    aperture_core::listing::DirectoryListing {
-                        path: rust.current.clone(),
-                        entries: rust.entries.clone(),
-                        hidden_count: hidden,
-                        total_size: total,
-                    },
-                ));
+                let key = aperture_core::listing::listing_key(&rust.current, &rust.options);
+                let listing = aperture_core::listing::DirectoryListing {
+                    path: rust.current.clone(),
+                    entries: rust.entries.clone(),
+                    hidden_count: hidden,
+                    total_size: total,
+                };
+                if let Ok(mut cache) = aperture_core::listing::recent_listings().lock() {
+                    cache.insert(key, listing);
+                }
             }
             unsafe {
                 self.as_mut().end_reset_model();
@@ -116,6 +121,10 @@ impl AppController {
         self.as_mut().set_loading(!done);
         let revision = self.data_revision.wrapping_add(1);
         self.as_mut().set_data_revision(revision);
+
+        if done {
+            self.recount_folders();
+        }
     }
 }
 
@@ -154,6 +163,10 @@ impl AppController {
             ROLE_IS_ARCHIVE => variant::flag(entry.kind == FileKind::Archive),
             ROLE_EXTENSION => variant::text(&entry.extension),
             ROLE_IS_DESKTOP => variant::flag(entry.kind == FileKind::Desktop),
+            ROLE_ITEM_COUNT => match entry.item_count {
+                Some(count) => variant::number(count as i64),
+                None => QVariant::default(),
+            },
             _ => QVariant::default(),
         }
     }
@@ -178,6 +191,7 @@ impl AppController {
             (ROLE_IS_ARCHIVE, "isArchive"),
             (ROLE_EXTENSION, "extension"),
             (ROLE_IS_DESKTOP, "isDesktop"),
+            (ROLE_ITEM_COUNT, "itemCount"),
         ] {
             roles.insert(role, QByteArray::from(name));
         }

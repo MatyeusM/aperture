@@ -2,6 +2,7 @@
 
 use core::pin::Pin;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use aperture_core::error::FsError;
 use cxx_qt::{CxxQtType, Threading};
@@ -50,33 +51,48 @@ impl AppController {
         self.as_mut().transfer_paths(sources, move_items, label);
     }
 
-    fn transfer_paths(self: Pin<&mut Self>, sources: Vec<PathBuf>, cut: bool, label: &'static str) {
+    fn transfer_paths(
+        mut self: Pin<&mut Self>,
+        sources: Vec<PathBuf>,
+        cut: bool,
+        label: &'static str,
+    ) {
         let destination = self.current.clone();
         let thread = self.qt_thread();
+        let job = Arc::new(aperture_core::ops::Job::default());
+        self.as_mut().rust_mut().job = Some(job.clone());
+        self.as_mut().set_operation_busy(true);
+        self.as_mut().set_operation_progress(-1.0);
+        self.as_mut()
+            .set_operation_label(QString::from(format!("{label} {} items", sources.len())));
         std::thread::spawn(move || {
-            let result = aperture_core::ops::transfer(&sources, &destination, cut);
-            let _ = thread.queue(move |mut object| match result {
-                Ok(created) => {
-                    // A drop into the same folder moves nothing. Stay quiet.
-                    if created.is_empty() {
-                        return;
+            let result = aperture_core::ops::transfer_with(&sources, &destination, cut, &job);
+            let _ = thread.queue(move |mut object| {
+                object.as_mut().set_operation_busy(false);
+                object.as_mut().rust_mut().job = None;
+                match result {
+                    Ok(created) => {
+                        // A drop into the same folder moves nothing. Stay quiet.
+                        if created.is_empty() {
+                            return;
+                        }
+                        object.as_mut().set_toast(QString::from(format!(
+                            "{label} {} item{}",
+                            created.len(),
+                            if created.len() == 1 { "" } else { "s" }
+                        )));
+                        object.as_mut().set_toast_kind(QString::from("info"));
+                        if cut {
+                            object.as_mut().rust_mut().clipboard.clear();
+                            object.as_mut().set_clipboard_count(0);
+                            object.as_mut().set_clipboard_cut(false);
+                        }
+                        object.as_mut().reload();
                     }
-                    object.as_mut().set_toast(QString::from(format!(
-                        "{label} {} item{}",
-                        created.len(),
-                        if created.len() == 1 { "" } else { "s" }
-                    )));
-                    object.as_mut().set_toast_kind(QString::from("info"));
-                    if cut {
-                        object.as_mut().rust_mut().clipboard.clear();
-                        object.as_mut().set_clipboard_count(0);
-                        object.as_mut().set_clipboard_cut(false);
-                    }
-                    object.as_mut().reload();
+                    Err(error) => object
+                        .as_mut()
+                        .notify(QString::from(error.to_string()), QString::from("error")),
                 }
-                Err(error) => object
-                    .as_mut()
-                    .notify(QString::from(error.to_string()), QString::from("error")),
             });
         });
     }
@@ -143,6 +159,22 @@ impl AppController {
             aperture_core::ops::restore_all_trashed,
             Some("Trash restored"),
         );
+    }
+
+    pub fn cancel_operation(mut self: Pin<&mut Self>) {
+        if let Some(job) = self.job.as_ref() {
+            job.cancelled
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.as_mut()
+                .notify(QString::from("Stopping operation…"), QString::from("info"));
+        }
+    }
+
+    pub fn poll_operation(mut self: Pin<&mut Self>) {
+        if let Some(job) = self.job.as_ref() {
+            let progress = job.progress();
+            self.as_mut().set_operation_progress(progress);
+        }
     }
 
     pub fn copy_path(self: Pin<&mut Self>, path: QString) {
@@ -242,6 +274,7 @@ impl AppController {
                     }
                     if reload {
                         object.as_mut().reload();
+                        object.as_mut().recount_folders();
                     }
                     if trash {
                         object.as_mut().trash_changed();

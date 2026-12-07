@@ -19,6 +19,7 @@ ItemDelegate {
     property string kindLabel: view ? view.cellValue(flatIndex, "kindLabel") : ""
     property string iconName: view ? view.cellValue(flatIndex, "iconName") : ""
     property string customIcon: view ? view.cellValue(flatIndex, "customIcon") : ""
+    property string itemCount: ""
 
     property var controller: null
     property var selection: null
@@ -166,7 +167,7 @@ ItemDelegate {
             anchors.top: nameText.bottom
             anchors.topMargin: 4
             height: 20
-            text: cell.isDir ? "" : cell.sizeLabel
+            text: cell.isDir ? cell.itemCount : cell.sizeLabel
             color: Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBase

@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -104,6 +106,9 @@ pub struct FileEntry {
     /// bridge exposes it as a file URL; when absent, `icon` is used.
     pub custom_icon: Option<PathBuf>,
     pub description: &'static str,
+    /// Number of children for folders, filled in by a bounded background pass.
+    /// `None` means unknown; no partial count is ever shown.
+    pub item_count: Option<i32>,
 }
 
 impl FileEntry {
@@ -161,6 +166,7 @@ impl FileEntry {
             icon: kind.icon(),
             custom_icon,
             description: kind.label(),
+            item_count: None,
         })
     }
 
@@ -181,6 +187,30 @@ impl FileEntry {
     pub fn is_archive(&self) -> bool {
         self.kind.is_archive()
     }
+}
+
+// `mime_guess` parsing the same extension thousands of times is wasted work
+// in large folders. Each listing worker gets its own small cache.
+thread_local! {
+    /// Cached MIME type for an extension.
+    static MIME_CACHE: RefCell<HashMap<String, &'static str>> = RefCell::new(HashMap::new());
+}
+
+fn cached_mime(extension: &str, path: &Path) -> Option<&'static str> {
+    MIME_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(mime) = cache.get(extension) {
+            return Some(*mime);
+        }
+        let mime = mime_guess::from_path(path).first_raw();
+        if let Some(mime) = mime {
+            if cache.len() >= 4096 {
+                cache.clear();
+            }
+            cache.insert(extension.to_string(), mime);
+        }
+        mime
+    })
 }
 
 /// Classify a path by extension, with a MIME fallback for unknown types.
@@ -312,7 +342,7 @@ pub fn kind_for(path: &Path, is_dir: bool, metadata: &fs::Metadata) -> FileKind 
         }
     }
 
-    if let Some(mime) = mime_guess::from_path(path).first_raw() {
+    if let Some(mime) = cached_mime(&extension, path) {
         if mime.starts_with("image/") {
             return FileKind::Image;
         }

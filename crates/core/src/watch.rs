@@ -1,9 +1,10 @@
-//! Debounced notifications for the directory currently shown in the browser.
+//! Debounced notifications for the directory currently shown in the browser,
+//! and for the settings file when another process edits it.
 //!
-//! The watcher runs on its own thread. Dropping the handle stops it, so a new
+//! Watchers run on their own threads. Dropping the handle stops them, so a new
 //! navigation replaces the old watcher without leaving threads behind.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
@@ -56,10 +57,62 @@ impl Drop for FolderWatcher {
     }
 }
 
+/// Watch a single file. The parent directory is watched instead of the file
+/// itself, because settings are saved by renaming a temporary file into place.
+/// Events for unrelated siblings are filtered out.
+pub struct FileWatcher {
+    stop: Sender<()>,
+}
+
+impl FileWatcher {
+    pub fn start(path: PathBuf, on_change: impl Fn() + Send + 'static) -> Result<Self, String> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| "settings path has no parent directory".to_string())?
+            .to_path_buf();
+        let (event_tx, event_rx) = mpsc::channel::<()>();
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+
+        let mut watcher: RecommendedWatcher =
+            notify::recommended_watcher(move |result: notify::Result<Event>| {
+                if let Ok(event) = result
+                    && event.paths.iter().any(|event_path| event_path == &path)
+                {
+                    let _ = event_tx.send(());
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        watcher
+            .watch(&parent, RecursiveMode::NonRecursive)
+            .map_err(|error| error.to_string())?;
+
+        std::thread::spawn(move || {
+            let _watcher = watcher;
+            loop {
+                match stop_rx.recv_timeout(Duration::from_millis(80)) {
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+                if event_rx.try_recv().is_ok() {
+                    while event_rx.try_recv().is_ok() {}
+                    on_change();
+                }
+            }
+        });
+
+        Ok(Self { stop: stop_tx })
+    }
+}
+
+impl Drop for FileWatcher {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn drop_stops_the_watcher() {

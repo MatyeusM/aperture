@@ -3,13 +3,16 @@
 use core::pin::Pin;
 use std::path::{Path, PathBuf};
 
-use aperture_core::settings::{ThemeMode, ViewMode};
+use aperture_core::settings::{Settings, ThemeMode, ViewMode};
+use aperture_core::watch::FileWatcher;
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QString, QStringList};
+use cxx_qt_lib::{QModelIndex, QString, QStringList, QVector};
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
-use crate::app::qobject::AppController;
-use crate::shared::{sort_key_from_index, to_paths, update_settings};
+use crate::app::qobject::{AppController, QVector_i32};
+use crate::runtime;
+use crate::shared::{sort_key_from_index, sort_key_index, to_paths, update_settings};
 
 /// Compare paths without touching the filesystem. Collapses redundant
 /// separators and `.` components so clicking the current place is a no-op.
@@ -77,6 +80,63 @@ impl AppController {
         self.start_load(parent, true);
     }
 
+    pub fn watch_settings(mut self: Pin<&mut Self>) {
+        let Some(path) = Settings::path() else {
+            return;
+        };
+        let thread = self.qt_thread();
+        let watcher = FileWatcher::start(path, move || {
+            let settings = Settings::load(runtime::system());
+            let _ = thread.queue(move |mut object| {
+                object.as_mut().apply_external_settings(settings);
+            });
+        })
+        .ok();
+        self.as_mut().rust_mut().settings_watcher = watcher;
+    }
+
+    pub(crate) fn apply_external_settings(mut self: Pin<&mut Self>, settings: Settings) {
+        {
+            let mut current = match runtime::settings().lock() {
+                Ok(guard) => guard,
+                Err(_) => return,
+            };
+            if *current == settings {
+                return;
+            }
+            *current = settings.clone();
+        }
+
+        let reload = self.show_hidden != settings.show_hidden
+            || self.sort_key != sort_key_index(settings.sort_key)
+            || self.sort_ascending != settings.sort_ascending;
+
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.options.show_hidden = settings.show_hidden;
+            rust.options.sort = settings.sort_key;
+            rust.options.ascending = settings.sort_ascending;
+        }
+        self.as_mut().set_show_hidden(settings.show_hidden);
+        self.as_mut().set_view_mode(match settings.view_mode {
+            ViewMode::Icons => 1,
+            ViewMode::List => 0,
+        });
+        self.as_mut()
+            .set_sort_key(sort_key_index(settings.sort_key));
+        self.as_mut().set_sort_ascending(settings.sort_ascending);
+        self.as_mut().set_sidebar_visible(settings.sidebar_visible);
+        self.as_mut().set_theme_mode(match settings.theme {
+            ThemeMode::Dark => 1,
+            ThemeMode::Light => 2,
+            ThemeMode::System => 0,
+        });
+
+        if reload {
+            self.reload();
+        }
+    }
+
     pub fn reload(self: Pin<&mut Self>) {
         let path = self.current.clone();
         self.start_load(path, false);
@@ -105,6 +165,83 @@ impl AppController {
                 }
                 object.as_mut().reload();
             });
+        });
+    }
+
+    pub fn recount_folders(self: Pin<&mut Self>) {
+        let folders: Vec<(PathBuf, usize)> = self
+            .visible
+            .iter()
+            .enumerate()
+            .filter(|(_, index)| {
+                self.entries
+                    .get(**index)
+                    .is_some_and(|entry| entry.is_dir && entry.item_count.is_none())
+            })
+            .map(|(row, index)| (self.entries[*index].path.clone(), row))
+            .collect();
+        if folders.is_empty() {
+            return;
+        }
+
+        let show_hidden = self.options.show_hidden;
+        let generation = self.generation.clone();
+        let token = generation.load(Ordering::SeqCst);
+        let count_generation = self.count_generation.clone();
+        let count_token = count_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.latest_count.store(count_token, Ordering::SeqCst);
+        let thread = self.qt_thread();
+
+        std::thread::spawn(move || {
+            let stop = || {
+                generation.load(Ordering::SeqCst) != token
+                    || count_generation.load(Ordering::SeqCst) != count_token
+            };
+            let started = Instant::now();
+            let mut batch = Vec::new();
+            for (path, row) in folders {
+                if stop() {
+                    return;
+                }
+                let count =
+                    aperture_core::listing::item_count_bounded(&path, show_hidden, &stop, 1024);
+                if count < 0 {
+                    continue;
+                }
+                batch.push((path, row, count));
+                if batch.len() >= 32 || started.elapsed() >= Duration::from_millis(40) {
+                    let pending = std::mem::take(&mut batch);
+                    let worker = thread.clone();
+                    let listing_generation = generation.clone();
+                    let counts = count_generation.clone();
+                    if worker
+                        .queue(move |mut object| {
+                            if listing_generation.load(Ordering::SeqCst) != token
+                                || counts.load(Ordering::SeqCst) != count_token
+                            {
+                                return;
+                            }
+                            let mut roles = QVector_i32::default();
+                            roles.append(crate::app_model::ROLE_ITEM_COUNT);
+                            for (path, row, count) in pending {
+                                apply_count(&mut object, &path, row, count, &roles);
+                            }
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+            if !batch.is_empty() {
+                let _ = thread.queue(move |mut object| {
+                    let mut roles = QVector_i32::default();
+                    roles.append(crate::app_model::ROLE_ITEM_COUNT);
+                    for (path, row, count) in batch {
+                        apply_count(&mut object, &path, row, count, &roles);
+                    }
+                });
+            }
         });
     }
 
@@ -261,6 +398,10 @@ impl AppController {
             }
             "modified" => aperture_core::entry::format_modified(entry.modified),
             "kindLabel" => entry.description.to_string(),
+            "itemCount" => entry
+                .item_count
+                .map(|count| format!("{count} items"))
+                .unwrap_or_default(),
             "iconName" => entry.icon.to_string(),
             "customIcon" => entry
                 .custom_icon
@@ -316,5 +457,35 @@ impl AppController {
             true
         };
         self.as_mut().set_sort(key, ascending);
+    }
+}
+
+fn apply_count(
+    object: &mut Pin<&mut AppController>,
+    path: &Path,
+    row: usize,
+    count: i32,
+    roles: &QVector<i32>,
+) {
+    {
+        let mut rust = object.as_mut().rust_mut();
+        let Some(index) = rust.visible.get(row) else {
+            return;
+        };
+        let index = *index;
+        if rust.entries[index].path != path || rust.entries[index].item_count == Some(count) {
+            return;
+        }
+        rust.entries[index].item_count = Some(count);
+    }
+    let revision = object.data_revision.wrapping_add(1);
+    object.as_mut().set_data_revision(revision);
+    let index = unsafe {
+        object
+            .as_ref()
+            .model_index(row as i32, 0, &QModelIndex::default())
+    };
+    unsafe {
+        object.as_mut().data_changed(&index, &index, roles);
     }
 }

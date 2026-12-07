@@ -12,6 +12,56 @@ Rectangle {
     height: 30
     color: Theme.surface
 
+    Timer {
+        interval: 200
+        repeat: true
+        running: root.controller && root.controller.operationBusy
+        onTriggered: root.controller.pollOperation()
+    }
+
+    Rectangle {
+        anchors.bottom: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 34
+        visible: root.controller && root.controller.operationBusy
+        color: Theme.surfaceRaised
+        border.width: 1
+        border.color: Theme.border
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.margins: 6
+            spacing: Theme.spaceSm
+
+            Text {
+                text: root.controller ? root.controller.operationLabel : ""
+                color: Theme.text
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSm
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+
+            Rectangle {
+                Layout.preferredWidth: 120
+                height: 4
+                color: Theme.border
+
+                Rectangle {
+                    width: parent.width * Math.max(0, root.controller.operationProgress)
+                    height: parent.height
+                    color: Theme.accent
+                }
+            }
+
+            DialogButton {
+                text: qsTr("Cancel")
+                onClicked: root.controller.cancelOperation()
+            }
+        }
+    }
+
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: Theme.spaceMd

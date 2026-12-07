@@ -23,6 +23,9 @@ pub mod qobject {
 
         include!("cxx-qt-lib/qvariant.h");
         type QVariant = cxx_qt_lib::QVariant;
+
+        include!("cxx-qt-lib/qvector.h");
+        type QVector_i32 = cxx_qt_lib::QVector<i32>;
     }
 
     unsafe extern "C++Qt" {
@@ -63,6 +66,9 @@ pub mod qobject {
         #[qproperty(bool, clipboard_cut)]
         #[qproperty(QString, toast)]
         #[qproperty(QString, toast_kind)]
+        #[qproperty(bool, operation_busy)]
+        #[qproperty(f64, operation_progress)]
+        #[qproperty(QString, operation_label)]
         #[qproperty(QString, properties_title)]
         #[qproperty(QString, properties_text)]
         #[qproperty(bool, properties_visible)]
@@ -71,6 +77,10 @@ pub mod qobject {
 
         #[qinvokable]
         fn start(self: Pin<&mut Self>);
+
+        /// Watch the settings file so edits from another process are picked up.
+        #[qinvokable]
+        fn watch_settings(self: Pin<&mut Self>);
 
         #[qinvokable]
         fn navigate(self: Pin<&mut Self>, path: QString);
@@ -90,6 +100,10 @@ pub mod qobject {
         /// Re-read quietly from the watcher; only reload if contents changed.
         #[qinvokable]
         fn quiet_reload(self: Pin<&mut Self>);
+
+        /// Count folder children on a worker with a bounded fast pass.
+        #[qinvokable]
+        fn recount_folders(self: Pin<&mut Self>);
 
         /// Abandon the in-flight scan without touching the disk.
         #[qinvokable]
@@ -212,6 +226,13 @@ pub mod qobject {
         #[qinvokable]
         fn clear_toast(self: Pin<&mut Self>);
 
+        #[qinvokable]
+        fn cancel_operation(self: Pin<&mut Self>);
+
+        /// Push the worker's atomics into QML properties on a 200ms timer.
+        #[qinvokable]
+        fn poll_operation(self: Pin<&mut Self>);
+
         #[qsignal]
         fn request_open_image(self: Pin<&mut Self>, path: QString);
 
@@ -271,6 +292,24 @@ pub mod qobject {
         #[inherit]
         #[cxx_name = "endResetModel"]
         unsafe fn end_reset_model(self: Pin<&mut AppController>);
+
+        #[inherit]
+        #[cxx_name = "index"]
+        unsafe fn model_index(
+            self: &AppController,
+            row: i32,
+            column: i32,
+            parent: &QModelIndex,
+        ) -> QModelIndex;
+
+        #[inherit]
+        #[cxx_name = "dataChanged"]
+        unsafe fn data_changed(
+            self: Pin<&mut AppController>,
+            top_left: &QModelIndex,
+            bottom_right: &QModelIndex,
+            roles: &QVector_i32,
+        );
     }
 
     impl cxx_qt::Threading for AppController {}

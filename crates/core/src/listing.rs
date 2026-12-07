@@ -1,5 +1,7 @@
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use crate::entry::FileEntry;
 use crate::error::FsError;
@@ -174,6 +176,89 @@ impl DirectoryListing {
             (folders, files) => format!("{folders} folders · {files} files"),
         }
     }
+}
+
+/// Recent listings shared by every browser controller in the process. There
+/// is only one files tab per window, so a small bounded cache is enough to
+/// make back/forward and revisits instant without holding old folders forever.
+pub struct RecentListings {
+    entries: HashMap<String, DirectoryListing>,
+    order: VecDeque<String>,
+}
+
+impl RecentListings {
+    const CAPACITY: usize = 64;
+
+    pub fn get(&self, key: &str) -> Option<&DirectoryListing> {
+        self.entries.get(key)
+    }
+
+    pub fn insert(&mut self, key: String, listing: DirectoryListing) {
+        if self.entries.remove(&key).is_none()
+            && self.entries.len() >= Self::CAPACITY
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.entries.remove(&oldest);
+        }
+        self.order.retain(|item| item != &key);
+        self.order.push_back(key.clone());
+        self.entries.insert(key, listing);
+    }
+}
+
+static RECENT_LISTINGS: OnceLock<Mutex<RecentListings>> = OnceLock::new();
+
+pub fn recent_listings() -> &'static Mutex<RecentListings> {
+    RECENT_LISTINGS.get_or_init(|| {
+        Mutex::new(RecentListings {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        })
+    })
+}
+
+pub fn listing_key(path: &Path, options: &ListingOptions) -> String {
+    format!(
+        "{}\n{}\n{}\n{}\n{}",
+        path.display(),
+        options.show_hidden,
+        options.hide_desktop,
+        options.sort as i32,
+        options.ascending
+    )
+}
+
+/// Count a folder's visible children with `read_dir` only — no per-child
+/// `stat`, so even huge folders are cheap. Returns -1 for unreadable or
+/// cancelled folders and -2 when the fast-pass limit is exceeded.
+pub fn item_count_bounded(
+    path: &Path,
+    show_hidden: bool,
+    stop: &dyn Fn() -> bool,
+    limit: usize,
+) -> i32 {
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(_) => return -1,
+    };
+    let mut count = 0;
+    let mut scanned = 0;
+    for entry in entries.flatten() {
+        if stop() {
+            return -1;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') && !show_hidden {
+            continue;
+        }
+        scanned += 1;
+        if limit > 0 && scanned > limit {
+            return -2;
+        }
+        count += 1;
+    }
+    count
 }
 
 /// Whether two listings describe the same folder contents. Used to avoid a

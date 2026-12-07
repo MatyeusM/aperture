@@ -35,35 +35,33 @@ ListView {
             root.contentY = 0;
             root.currentIndex = -1;
             root.snapTargetRow = 0;
+            root.snapTargetY = 0;
         }
     }
 
     property int snapTargetRow: 0
+    property real snapTargetY: 0
     property bool snapping: false
-
 
     NumberAnimation {
         id: snapAnim
         target: root
         property: "contentY"
-        duration: Theme.duration(Theme.fastMs)
+        duration: 110
         easing.type: Easing.OutCubic
         onFinished: root.snapping = false
     }
 
-
     function scrollRows(direction) {
-        var base = root.snapTargetRow;
-        root.snapTargetRow = Math.max(0, Math.min(root.count - 1, base + direction));
-
+        var max = Math.max(0, root.contentHeight - root.height);
         var from = root.contentY;
-        root.positionViewAtIndex(root.snapTargetRow, ListView.Beginning);
-        var to = root.contentY;
-        root.contentY = from;
+        var base = root.snapping ? root.snapTargetY : from;
+        root.snapTargetY = Math.min(max, Math.max(0, base + direction * root.rowPx));
+        root.snapTargetRow = Math.max(0, root.snapTargetRow + direction);
 
         snapAnim.stop();
         snapAnim.from = from;
-        snapAnim.to = to;
+        snapAnim.to = root.snapTargetY;
         root.snapping = true;
         snapAnim.restart();
     }
@@ -76,7 +74,10 @@ ListView {
         next = Math.max(0, Math.min(count - 1, next));
         root.currentIndex = next;
         root.snapTargetRow = next;
+        snapAnim.stop();
         root.positionViewAtIndex(next, ListView.Contain);
+        root.snapTargetY = root.contentY;
+        root.snapping = false;
         if (root.selection)
             root.selection.setSingle(next, root.controller.rowPath(next));
     }
@@ -113,6 +114,7 @@ ListView {
         required property bool isArchive
         required property bool isDesktop
         required property int index
+        property var itemCount: model.itemCount
 
         width: ListView.view.width
         height: root.rowPx
@@ -203,8 +205,11 @@ ListView {
             }
 
             Text {
-                visible: !root.compact && !row.isDir
-                text: row.sizeLabel
+                visible: !root.compact
+                text: row.isDir
+                    ? (row.itemCount !== undefined && row.itemCount >= 0
+                        ? qsTr("%1 items").arg(row.itemCount) : "")
+                    : row.sizeLabel
                 color: Theme.textMuted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBase

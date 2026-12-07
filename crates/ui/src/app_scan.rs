@@ -92,20 +92,11 @@ impl AppController {
         // Folio-style snapshot: show the remembered listing immediately, then
         // revalidate it in the background. A re-read that finds the same
         // contents leaves the model untouched, so navigation never blinks.
-        let cached = {
-            let this = self.as_ref();
-            let rust = this.rust();
-            rust.listing_cache
-                .as_ref()
-                .filter(|(cached_options, listing)| {
-                    listing.path == path
-                        && cached_options.show_hidden == options.show_hidden
-                        && cached_options.hide_desktop == options.hide_desktop
-                        && cached_options.sort == options.sort
-                        && cached_options.ascending == options.ascending
-                })
-                .map(|(_, listing)| listing.clone())
-        };
+        let key = aperture_core::listing::listing_key(&path, &options);
+        let cached = aperture_core::listing::recent_listings()
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&key).cloned());
         if let Some(listing) = &cached {
             self.as_mut().apply_batch(
                 listing.entries.clone(),
@@ -115,6 +106,7 @@ impl AppController {
                 options.sort,
                 options.ascending,
             );
+            self.as_mut().rust_mut().cache_applied = true;
             self.as_mut().set_loading(true);
         }
 
