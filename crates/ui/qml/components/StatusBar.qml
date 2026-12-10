@@ -19,15 +19,18 @@ Rectangle {
         onTriggered: root.controller.pollOperation()
     }
 
-    Rectangle {
+    ChamferRect {
         anchors.bottom: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
         height: 34
         visible: root.controller && root.controller.operationBusy
-        color: Theme.surfaceRaised
-        border.width: 1
-        border.color: Theme.border
+        fill: Theme.surfaceRaised
+        edgeColor: Theme.border
+        edgeWidth: 1
+        cut: 0
+        cutTopRight: 12
+        cutBottomLeft: 12
 
         RowLayout {
             anchors.fill: parent
@@ -75,9 +78,19 @@ Rectangle {
             color: Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBase
+            font.letterSpacing: 0.4
             elide: Text.ElideRight
             Layout.fillWidth: true
             Accessible.name: text
+        }
+
+        Rectangle {
+            visible: root.controller && root.controller.hiddenCount > 0
+            Layout.preferredWidth: 1
+            Layout.fillHeight: true
+            Layout.topMargin: 6
+            Layout.bottomMargin: 6
+            color: Theme.border
         }
 
         Text {
@@ -86,6 +99,15 @@ Rectangle {
             color: Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBase
+            font.letterSpacing: 0.4
+        }
+
+        Rectangle {
+            Layout.preferredWidth: 1
+            Layout.fillHeight: true
+            Layout.topMargin: 6
+            Layout.bottomMargin: 6
+            color: Theme.border
         }
 
         Text {
@@ -93,6 +115,7 @@ Rectangle {
             color: Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBase
+            font.letterSpacing: 0.4
             elide: Text.ElideRight
             Layout.maximumWidth: 220
         }

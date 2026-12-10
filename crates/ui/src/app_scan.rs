@@ -53,21 +53,40 @@ impl AppController {
         let thread = self.as_ref().qt_thread();
         let generation = self.generation.clone();
 
-        let (token, options, can_back, can_forward, can_up) = {
+        let (token, options, can_back, can_forward, can_up, filter_cleared) = {
             let mut rust = self.as_mut().rust_mut();
-            if push_history && rust.current != path {
+            let changed = rust.current != path;
+            if push_history && changed {
                 let current = rust.current.clone();
                 rust.back.push(current);
                 rust.forward.clear();
             }
             rust.current = path.clone();
+            // A filter typed in the location editor belongs to the folder
+            // it was typed in. Keeping it across navigation hid items in
+            // the new folder with no visible indication (the old filter
+            // field showed its text; the editor does not when closed).
+            let filter_cleared = changed && !rust.filter.is_empty();
+            if filter_cleared {
+                rust.filter.clear();
+            }
             let token = rust.generation.fetch_add(1, Ordering::SeqCst) + 1;
             let options = rust.options.clone();
             let can_back = !rust.back.is_empty();
             let can_forward = !rust.forward.is_empty();
             let can_up = path.parent().is_some();
-            (token, options, can_back, can_forward, can_up)
+            (
+                token,
+                options,
+                can_back,
+                can_forward,
+                can_up,
+                filter_cleared,
+            )
         };
+        if filter_cleared {
+            self.as_mut().set_filter_text(QString::default());
+        }
 
         // Watch only the current directory. Watcher registration is a
         // filesystem syscall on the navigated path (it can stall on a

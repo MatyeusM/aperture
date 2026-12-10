@@ -22,19 +22,12 @@ AppDialog {
         }
     }
 
-    background: Rectangle {
-        color: Theme.surfaceRaised
-        border.width: 1
-        border.color: Theme.border
-    }
-
     onOpened: closeButton.forceActiveFocus()
 
     property var rows: [
         ["Ctrl+Tab / Ctrl+Shift+Tab", qsTr("Next / previous tab")],
         ["Ctrl+W", qsTr("Close viewer tab or window")],
-        ["Ctrl+L", qsTr("Edit location")],
-        ["Ctrl+F", qsTr("Filter files")],
+        ["Ctrl+L", qsTr("Edit location (non-path text filters; Enter opens a sole match)")],
         ["Ctrl+H", qsTr("Show hidden files")],
         ["Ctrl+1 / Ctrl+2", qsTr("List / icons view")],
         ["Alt+1…9 / Alt+Shift+1…9", qsTr("Open place / device by sidebar position")],

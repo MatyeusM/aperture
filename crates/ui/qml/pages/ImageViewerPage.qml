@@ -38,9 +38,13 @@ Item {
             return;
         var next = root.zoom * factor;
         var actual = root.actualZoom;
-        if (root.zoom < actual && next >= actual)
-            next = actual;
-        else if (root.zoom > actual && next <= actual)
+        // Snap to 100% when crossing it or landing within 6% of it.
+        // Without the near-snap, a step can land at e.g. 99.6% (rounded
+        // to 100% in the label) and the following step snaps to exact
+        // 100% — the label shows 100% twice for two near-identical zooms.
+        var crossing = (root.zoom < actual && next > actual)
+            || (root.zoom > actual && next < actual);
+        if (crossing || Math.abs(next - actual) <= actual * 0.06)
             next = actual;
         next = Math.min(Math.max(next, 1), 8);
         if (next === root.zoom)
@@ -103,7 +107,7 @@ Item {
                 anchors.fill: parent
                 anchors.leftMargin: Theme.spaceMd
                 anchors.rightMargin: Theme.spaceSm
-                spacing: 2
+                spacing: Theme.spaceMd
 
                 IconButton {
                     iconName: "close"

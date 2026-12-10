@@ -24,12 +24,6 @@ AppDialog {
     implicitHeight: 180
     standardButtons: Dialog.NoButton
 
-    background: Rectangle {
-        color: Theme.surfaceRaised
-        border.width: 1
-        border.color: Theme.border
-    }
-
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Theme.spaceLg

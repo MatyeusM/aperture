@@ -44,6 +44,9 @@ ItemDelegate {
         return !!cell.selection && cell.selection.isSelected(cell.path);
     }
 
+    readonly property bool currentItem: !!cell.view
+        && cell.view.currentIndex === cell.flatIndex
+
     Accessible.name: cell.name + ", " + cell.kindLabel
     Accessible.description: cell.isDir ? qsTr("Folder") : cell.sizeLabel
     Accessible.selected: cell.selectedItem
@@ -55,15 +58,27 @@ ItemDelegate {
             cell.controller.openRow(cell.flatIndex);
     }
 
-    background: Rectangle {
-        anchors.fill: parent
-        color: cell.selectedItem ? Theme.selection
-            : cellMouse.containsMouse ? Theme.surfaceRaised : "transparent"
-        // The current cell is the keyboard caret (decisions/0001): a
-        // stronger outline than the plain selection border.
-        border.width: cell.view && cell.view.currentIndex === cell.flatIndex ? 2
-            : cell.selectedItem ? 1 : 0
-        border.color: Theme.accent
+    background: Item {
+        // Hover is a plain square; the chamfer belongs to selection only.
+        Rectangle {
+            anchors.fill: parent
+            color: !cell.selectedItem && !cell.currentItem && cellMouse.containsMouse
+                ? Theme.surfaceRaised : "transparent"
+        }
+
+        // Selection layer: chamfered fill + accent edge. The current cell
+        // is the keyboard caret (decisions/0001): a stronger outline than
+        // the plain selection border, shown even if toggled off.
+        ChamferRect {
+            anchors.fill: parent
+            visible: cell.selectedItem || cell.currentItem
+            fill: cell.selectedItem ? Theme.selection : "transparent"
+            edgeColor: Theme.accent
+            edgeWidth: cell.currentItem ? 2 : 1
+            cut: 0
+            cutTopRight: 16
+            cutBottomLeft: 16
+        }
     }
 
     contentItem: Item {

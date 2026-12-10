@@ -117,7 +117,18 @@ impl qobject::ImageViewer {
         self.as_mut().set_message(QString::default());
         self.as_mut()
             .set_image_path(QString::from(path.to_string_lossy().as_ref()));
-        self.as_mut().set_image_url(QString::from(file_uri(&path)));
+        // WebP previews are converted by the worker below; pointing the
+        // Image at the raw WebP first only logs a decode error on systems
+        // without Qt's WebP plugin. Leave the source empty until applied.
+        let is_webp = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("webp"));
+        self.as_mut().set_image_url(if is_webp {
+            QString::default()
+        } else {
+            QString::from(file_uri(&path))
+        });
         use std::sync::atomic::Ordering;
         let generation = self.generation.clone();
         let token = generation.fetch_add(1, Ordering::SeqCst) + 1;

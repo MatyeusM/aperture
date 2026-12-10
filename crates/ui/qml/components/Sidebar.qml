@@ -35,14 +35,24 @@ Item {
         anchors.margins: Theme.spaceSm
         spacing: Theme.spaceXs
 
-        Text {
-            text: qsTr("PLACES")
-            color: Theme.textMuted
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSm
-            font.weight: Font.Medium
-            font.letterSpacing: 2
+        Row {
+            spacing: Theme.spaceSm
             Layout.topMargin: Theme.spaceSm
+
+            Rectangle {
+                width: 6
+                height: 6
+                anchors.verticalCenter: parent.verticalCenter
+                color: Theme.accent
+            }
+            Text {
+                text: qsTr("PLACES")
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSm
+                font.weight: Font.Medium
+                font.letterSpacing: 2
+            }
         }
 
         ListView {
@@ -76,8 +86,10 @@ Item {
                 Accessible.description: placeRow.description
                 Accessible.selected: root.controller && root.controller.path === placeRow.path
 
-                background: Rectangle {
-                    color: placeRow.hovered ? Theme.surfaceRaised : "transparent"
+                background: ChamferRect {
+                    fill: placeRow.hovered ? Theme.surfaceRaised : "transparent"
+                    cut: 0
+                    cutTopRight: 8
                 }
 
                 contentItem: RowLayout {
@@ -127,14 +139,24 @@ Item {
             }
         }
 
-        Text {
-            text: qsTr("DEVICES")
-            color: Theme.textMuted
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSm
-            font.weight: Font.Medium
-            font.letterSpacing: 2
+        Row {
+            spacing: Theme.spaceSm
             Layout.topMargin: Theme.spaceMd
+
+            Rectangle {
+                width: 6
+                height: 6
+                anchors.verticalCenter: parent.verticalCenter
+                color: Theme.accent
+            }
+            Text {
+                text: qsTr("DEVICES")
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSm
+                font.weight: Font.Medium
+                font.letterSpacing: 2
+            }
         }
 
         ListView {
@@ -172,8 +194,10 @@ Item {
                 Accessible.description: deviceRow.description + ", " + deviceRow.detail
                 Accessible.selected: root.controller && root.controller.path === deviceRow.path
 
-                background: Rectangle {
-                    color: deviceRow.hovered ? Theme.surfaceRaised : "transparent"
+                background: ChamferRect {
+                    fill: deviceRow.hovered ? Theme.surfaceRaised : "transparent"
+                    cut: 0
+                    cutTopRight: 8
                 }
 
                 contentItem: Item {

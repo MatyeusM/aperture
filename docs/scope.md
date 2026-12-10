@@ -64,7 +64,9 @@ installed applications.
 - a slow or unready volume (for example a sleeping external SSD) shows
   “Waiting for drive…” with Cancel instead of freezing; stale scans are
   discarded when the user navigates away;
-- type-ahead filter and hidden-file toggle;
+- location-bar filtering: typing non-path text in the location editor
+  filters the current folder (there is no separate search field), plus
+  the hidden-file toggle;
 - click, `Ctrl`-click, `Shift`-click, `Ctrl+A`, and keyboard range selection;
 - status bar with item count, selection, and platform.
 
@@ -158,7 +160,7 @@ installed applications.
 
 These are wanted eventually but are not part of v1:
 
-- recursive search (the v1 filter is current-directory only);
+- recursive search (the location-bar filter is current-directory only);
 - command palette;
 - permission and ownership editing;
 - mounting, unmounting, and network places;

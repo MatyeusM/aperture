@@ -8,11 +8,11 @@ RowLayout {
 
     property var controller: null
     property bool compact: root.width < 760
-    property bool filterExpanded: !root.compact
     // Explicit editing state for Main's shortcut guard: deriving this
     // from focus introspection proved unreliable for TextField internals.
+    // (There is no separate filter field anymore: the location editor
+    // doubles as the current-folder filter — see Breadcrumbs.)
     property bool pathEditing: crumbs.editing
-    property bool filterEditing: filterField.activeFocus
     signal requestShortcuts()
     signal requestProperties()
 
@@ -26,12 +26,6 @@ RowLayout {
 
     function focusPath() {
         crumbs.edit();
-    }
-
-    function toggleFilter() {
-        root.filterExpanded = !root.filterExpanded;
-        if (root.filterExpanded)
-            filterField.forceActiveFocus();
     }
 
     function showSortMenu() {
@@ -70,49 +64,6 @@ RowLayout {
         controller: root.controller
         path: root.controller ? root.controller.path : ""
         homePath: root.controller ? root.controller.homePath : ""
-    }
-
-    TextField {
-        id: filterField
-        visible: root.filterExpanded
-        Layout.preferredWidth: root.compact ? 140 : 200
-        Layout.maximumWidth: 240
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontBase
-        placeholderText: qsTr("Filter")
-        Accessible.name: qsTr("Filter files")
-        // Reached via Ctrl+F, not Tab stops (decisions/0001).
-        activeFocusOnTab: false
-        color: Theme.text
-        selectByMouse: true
-        Keys.onEscapePressed: text = ""
-        Component.onCompleted: {
-            if (root.controller)
-                text = root.controller.filterText;
-        }
-        onTextChanged: {
-            if (root.controller)
-                root.controller.setFilter(text);
-        }
-        background: Rectangle {
-            color: Theme.surfaceRaised
-            border.width: 1
-            border.color: filterField.activeFocus ? Theme.focus : Theme.border
-        }
-    }
-
-    IconButton {
-        iconName: "magnify"
-        label: qsTr("Filter files")
-        // Always visible: at wide widths hiding it stranded users with no
-        // way to reopen a filter collapsed via Ctrl+F.
-        active: root.filterExpanded
-        toggleable: true
-        onClicked: {
-            root.filterExpanded = !root.filterExpanded;
-            if (root.filterExpanded)
-                filterField.forceActiveFocus();
-        }
     }
 
     IconButton {

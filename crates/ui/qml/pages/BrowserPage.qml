@@ -24,7 +24,6 @@ Item {
     property string editingPath: ""
     property bool editingNewFolder: false
     property bool pathEditing: toolbar.pathEditing
-    property bool filterEditing: toolbar.filterEditing
 
     SelectionState {
         id: selection
@@ -96,18 +95,21 @@ Item {
             height: 2
             color: Theme.border
             clip: true
-            // Reserve the row at all times. Toggling `visible` would resize
-            // the layout and make the whole page jitter on every navigation.
-            opacity: root.showLoadingBar ? 1 : 0
-
-            Behavior on opacity {
-                NumberAnimation { duration: Theme.duration(Theme.fastMs) }
-            }
+            // The grey track is permanent chrome: a hairline separator
+            // under the toolbar. Only the accent sweep is load-stateful.
 
             Rectangle {
                 width: parent.width / 3
                 height: 2
                 color: Theme.accent
+                // The sweep itself stays delayed (150 ms) so fast local
+                // navigations don't flash accent; slow volumes pulse it.
+                opacity: root.showLoadingBar ? 1 : 0
+
+                Behavior on opacity {
+                    NumberAnimation { duration: Theme.duration(Theme.fastMs) }
+                }
+
                 NumberAnimation on x {
                     from: -parent.width
                     to: parent.width * 3
@@ -282,27 +284,40 @@ Item {
                             Layout.fillWidth: true
                         }
                         Button {
+                            id: retryButton
                             text: qsTr("Retry")
                             activeFocusOnTab: false
                             font.family: Theme.fontFamily
                             Layout.alignment: Qt.AlignHCenter
                             onClicked: root.controller.reload()
-                            background: Rectangle { color: Theme.accent }
+                            background: ChamferRect {
+                                fill: retryButton.down ? Qt.darker(Theme.accent, 1.12)
+                                    : retryButton.hovered ? Qt.lighter(Theme.accent, 1.12) : Theme.accent
+                                cut: 0
+                                cutBottomRight: 12
+                            }
                             palette.buttonText: Theme.accentText
                         }
                     }
                 }
 
-                Rectangle {
+                ChamferRect {
                     anchors.top: parent.top
                     anchors.right: parent.right
                     anchors.margins: Theme.spaceMd
                     visible: root.waiting
-                    color: Theme.surfaceRaised
-                    border.width: 1
-                    border.color: Theme.border
+                    fill: Theme.surfaceRaised
+                    edgeColor: Theme.border
+                    edgeWidth: 1
+                    cut: 0
+                    cutTopRight: 12
+                    cutBottomLeft: 12
+                    implicitWidth: waitRow.implicitWidth + Theme.spaceSm * 2
+                    implicitHeight: waitRow.implicitHeight + Theme.spaceSm * 2
 
                     RowLayout {
+                        id: waitRow
+                        anchors.fill: parent
                         anchors.margins: Theme.spaceSm
                         spacing: Theme.spaceSm
                         Text {
@@ -449,10 +464,6 @@ Item {
 
     function focusPath() {
         toolbar.focusPath();
-    }
-
-    function toggleFilter() {
-        toolbar.toggleFilter();
     }
 
     function showSortMenu() {

@@ -32,9 +32,12 @@ Dialog {
     onWidthChanged: reposition()
     onHeightChanged: reposition()
 
-    background: Rectangle {
-        color: Theme.surfaceRaised
-        border.width: 1
-        border.color: Theme.border
+    background: ChamferRect {
+        fill: Theme.surfaceRaised
+        edgeColor: Theme.border
+        edgeWidth: 1
+        cut: 0
+        cutTopRight: 20
+        cutBottomLeft: 20
     }
 }

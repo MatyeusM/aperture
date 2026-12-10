@@ -54,12 +54,16 @@ Item {
             Layout.topMargin: Theme.spaceSm
 
             Button {
+                id: newFolderButton
                 text: qsTr("New folder")
                 activeFocusOnTab: false
                 font.family: Theme.fontFamily
                 onClicked: root.requestNewFolder()
-                background: Rectangle {
-                    color: Theme.accent
+                background: ChamferRect {
+                    fill: newFolderButton.down ? Qt.darker(Theme.accent, 1.12)
+                        : newFolderButton.hovered ? Qt.lighter(Theme.accent, 1.12) : Theme.accent
+                    cut: 0
+                    cutBottomRight: 12
                 }
                 palette.buttonText: Theme.accentText
             }

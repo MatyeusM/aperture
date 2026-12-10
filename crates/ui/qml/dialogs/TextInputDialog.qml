@@ -36,12 +36,6 @@ AppDialog {
         }
     }
 
-    background: Rectangle {
-        color: Theme.surfaceRaised
-        border.width: 1
-        border.color: Theme.border
-    }
-
     onOpened: {
         field.text = root.initial;
         field.forceActiveFocus();

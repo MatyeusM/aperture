@@ -31,7 +31,7 @@ Item {
                 anchors.fill: parent
                 anchors.leftMargin: Theme.spaceMd
                 anchors.rightMargin: Theme.spaceSm
-                spacing: 2
+                spacing: Theme.spaceMd
 
                 AppIcon {
                     name: "zip-box-outline"
@@ -72,13 +72,19 @@ Item {
                 }
 
                 Button {
+                    id: extractButton
                     text: qsTr("Extract")
                     activeFocusOnTab: false
                     font.family: Theme.fontFamily
                     enabled: root.model && !root.model.extracting && !root.model.loading
                         && !root.model.error.length && root.model.count > 0
                     onClicked: root.model.extractAll()
-                    background: Rectangle { color: Theme.accent }
+                    background: ChamferRect {
+                        fill: extractButton.down ? Qt.darker(Theme.accent, 1.12)
+                            : extractButton.hovered ? Qt.lighter(Theme.accent, 1.12) : Theme.accent
+                        cut: 0
+                        cutBottomRight: 12
+                    }
                     palette.buttonText: Theme.accentText
                 }
 
@@ -100,8 +106,13 @@ Item {
         Rectangle {
             Layout.fillWidth: true
             height: 2
-            color: Theme.accent
-            visible: root.model && root.model.loading
+            color: Theme.border
+
+            Rectangle {
+                anchors.fill: parent
+                color: Theme.accent
+                visible: root.model && root.model.loading
+            }
         }
 
         Item {

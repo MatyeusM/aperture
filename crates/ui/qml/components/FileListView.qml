@@ -147,10 +147,17 @@ ListView {
         background: Rectangle {
             color: row.Accessible.selected ? Theme.selection
                 : mouse.containsMouse ? Theme.surfaceRaised : "transparent"
-            // The current row is the keyboard caret (decisions/0001), shown
-            // by this outline instead of any widget-focus ring.
-            border.width: root.currentIndex === row.index ? 2 : 0
-            border.color: Theme.focus
+
+            // The current row is the keyboard caret (decisions/0001):
+            // one accent bar at the left edge instead of a full outline.
+            Rectangle {
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: 3
+                color: Theme.accent
+                visible: root.currentIndex === row.index
+            }
         }
 
         contentItem: RowLayout {

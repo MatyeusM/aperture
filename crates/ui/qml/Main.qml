@@ -141,7 +141,7 @@ ApplicationWindow {
     }
 
     // True while a text field/editor owns the keyboard: inline rename,
-    // new-folder, path entry, filter, or any focused text input. Window
+    // new-folder, or path entry. Window
     // shortcuts must not fire then — Backspace would navigate up instead
     // of deleting a character, Delete could trash the selection
     // mid-rename, Ctrl+A/C/V would act on files instead of the text.
@@ -151,7 +151,7 @@ ApplicationWindow {
         // unreliable for TextField internals: it missed the path field
         // while editing and stayed stuck after Escape hid it.
         return browserPage.editingPath !== "" || browserPage.editingNewFolder
-            || browserPage.pathEditing || browserPage.filterEditing;
+            || browserPage.pathEditing;
     }
 
     // Modal dialogs own the keyboard (decisions/0001 exception): tab
@@ -162,7 +162,9 @@ ApplicationWindow {
 
     function browserNavEnabled() {
         return TabsModel.activeKind === "browser"
-            && !window.isTextEditing() && !window.isDialogOpen();
+            && !window.isDialogOpen()
+            && !browserPage.editingPath && !browserPage.editingNewFolder
+            && !browserPage.pathEditing;
     }
 
     function goPlace(index) {
@@ -203,7 +205,6 @@ ApplicationWindow {
         }
     }
     Shortcut { sequence: "Ctrl+L"; enabled: window.browserNavEnabled(); onActivated: browserPage.focusPath() }
-    Shortcut { sequence: "Ctrl+F"; enabled: window.browserNavEnabled(); onActivated: browserPage.toggleFilter() }
     Shortcut { sequence: "Ctrl+Shift+S"; enabled: window.browserNavEnabled(); onActivated: browserPage.showSortMenu() }
     Shortcut { sequence: "Ctrl+H"; enabled: window.browserNavEnabled(); onActivated: browser.toggleHidden() }
     Shortcut { sequence: "Ctrl+1"; enabled: window.browserNavEnabled(); onActivated: browser.chooseViewMode(0) }

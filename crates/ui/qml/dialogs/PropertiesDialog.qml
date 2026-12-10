@@ -27,12 +27,6 @@ AppDialog {
         }
     }
 
-    background: Rectangle {
-        color: Theme.surfaceRaised
-        border.width: 1
-        border.color: Theme.border
-    }
-
     onOpened: closeButton.forceActiveFocus()
 
     onClosed: {

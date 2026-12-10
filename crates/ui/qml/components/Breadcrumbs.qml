@@ -53,6 +53,23 @@ Item {
         field.selectAll();
     }
 
+    // The location editor doubles as the current-folder filter: text
+    // that looks like a path (absolute, ~, or explicitly relative)
+    // navigates/clears the filter; anything else filters the listing
+    // live. There is no separate search field anymore.
+    function isPathLike(text) {
+        return text.startsWith("/") || text.startsWith("~")
+            || text.startsWith("./") || text.startsWith("../");
+    }
+
+    onPathChanged: {
+        if (root.editing) {
+            root.editing = false;
+            if (root.controller)
+                root.controller.setFilter("");
+        }
+    }
+
     implicitHeight: 30
 
     // Plain Rows pack to their implicit widths; RowLayout spreads children
@@ -102,11 +119,20 @@ Item {
                         : (crumb && crumb.ellipsis) ? Theme.textMuted : Theme.text
                     Accessible.name: crumb ? qsTr("Go to %1").arg(crumb.path) : ""
                     onClicked: {
-                        if (root.controller && crumb)
+                        if (!root.controller || !crumb)
+                            return;
+                        // Left-clicking the current folder opens manual
+                        // path entry (which doubles as the filter — see
+                        // the field below) instead of navigating to itself.
+                        if (index === root.crumbs.length - 1)
+                            root.edit();
+                        else
                             root.controller.navigate(crumb.path);
                     }
-                    background: Rectangle {
-                        color: crumbButton.hovered ? Theme.surfaceRaised : "transparent"
+                    background: ChamferRect {
+                        fill: crumbButton.hovered ? Theme.surfaceRaised : "transparent"
+                        cut: 0
+                        cutBottomRight: 8
                     }
 
                     // Right-click on a crumb acts on that crumb's folder:
@@ -159,11 +185,44 @@ Item {
             border.color: field.activeFocus ? Theme.focus : Theme.border
             border.width: 1
         }
-        onAccepted: {
+        onTextChanged: {
             if (root.controller)
+                root.controller.setFilter(isPathLike(text.trim()) ? "" : text);
+        }
+        onAccepted: {
+            if (!root.controller) {
+                root.editing = false;
+                return;
+            }
+            if (isPathLike(text.trim())) {
+                root.controller.setFilter("");
+                root.editing = false;
                 root.controller.navigate(text);
+            } else if (root.controller.visibleCount === 1) {
+                // Fuzzy input with exactly one match: Enter opens it
+                // instead of merely closing the editor. Capture the
+                // match BEFORE clearing the filter: setFilter("")
+                // resets the model to the full sorted listing, so
+                // openRow(0) afterwards would open the first
+                // unfiltered item, not the match.
+                var matchPath = root.controller.rowPath(0);
+                var matchIsDir = root.controller.rowIsDir(0);
+                var matchIsImage = root.controller.rowIsImage(0);
+                var matchIsArchive = root.controller.rowIsArchive(0);
+                var matchIsExecutable = root.controller.rowIsExecutable(0);
+                root.controller.setFilter("");
+                root.editing = false;
+                if (matchPath)
+                    root.controller.openPath(matchPath, matchIsDir, matchIsImage,
+                                             matchIsArchive, matchIsExecutable);
+            } else {
+                root.editing = false;
+            }
+        }
+        Keys.onEscapePressed: {
+            if (root.controller)
+                root.controller.setFilter("");
             root.editing = false;
         }
-        Keys.onEscapePressed: root.editing = false
     }
 }

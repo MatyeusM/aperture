@@ -52,17 +52,22 @@ Button {
     ToolTip.visible: root.hovered
     ToolTip.delay: 400
 
-    background: Rectangle {
+    background: ChamferRect {
         // The active fill is the only persistent state; hover/down are
         // transient pointer feedback. No focus ring (decisions/0001).
-        color: root.down ? Theme.surfaceRaised
+        fill: root.down ? Theme.surfaceRaised
             : root.active ? Theme.selection
             : root.hovered ? Theme.surfaceRaised : "transparent"
+        // One cut per button: bottom-right only, sized to read.
+        cut: 0
+        cutBottomRight: 8
 
-        Rectangle {
+        ChamferRect {
             anchors.fill: parent
-            color: Theme.accent
+            fill: Theme.accent
             opacity: root.flash * 0.6
+            cut: 0
+            cutBottomRight: 8
         }
     }
 

@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Aperture 1.0
 
-Rectangle {
+ChamferRect {
     id: root
 
     property string message: ""
@@ -15,9 +15,12 @@ Rectangle {
     width: Math.min(520, label.implicitWidth + Theme.space2xl * 2)
     // Grows with wrapped text instead of eliding long errors away.
     height: Math.max(42, label.implicitHeight + Theme.space2xl)
-    color: Theme.surfaceRaised
-    border.width: 1
-    border.color: root.kind === "error" ? Theme.danger : Theme.accent
+    fill: Theme.surfaceRaised
+    edgeWidth: 1
+    edgeColor: root.kind === "error" ? Theme.danger : Theme.accent
+    cut: 0
+    cutTopRight: 12
+    cutBottomLeft: 12
 
     opacity: root.visible ? 1 : 0
     Behavior on opacity {
