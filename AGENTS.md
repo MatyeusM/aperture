@@ -87,8 +87,11 @@ QML  ──►  cxx-qt bridge (crates/ui/src)  ──►  aperture-core
    through `aperture-core::settings::Settings`. QML only mirrors it.
 10. **Accessible by construction.** Every interactive custom item needs
     `Accessible.name` (and a useful description when the name is not enough).
-    Icon-only buttons must have a text alternative. Keyboard focus must be
-    visible and every action reachable without a pointer.
+    Icon-only buttons must have a text alternative. Keyboard operation
+    follows `docs/decisions/0001-no-focus-states-in-tabs.md`: no focus
+    states or Tab stops inside tabs (keys route by mode and act on the
+    current item); dialogs keep visible, trapped focus. Every action
+    must remain reachable without a pointer.
 11. **Respect motion preferences.** Use `Theme.duration` and
     `Theme.animations`; never scatter raw animation durations.
 12. **The app must run without optional tools.** ZIP, TAR/TAR.GZ, and 7z work

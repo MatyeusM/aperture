@@ -17,8 +17,8 @@ muted blue-grey text, and a neon cyan primary. The local checkout lives in
 - **Dark by default**, with a cool paper light theme available.
 - **Graphite layers** rather than pure black. Elevation is shown by surface
   color and a 1 px border, not by heavy shadows.
-- **Neon cyan accent** (`#2BFDF4` dark, `#007C78` light) for focus, selection,
-  and primary actions. It is never used for large fills.
+- **Neon cyan accent** (`#2BFDF4` dark, `#007C78` light) for selection,
+  dialog focus, and primary actions. It is never used for large fills.
 - **Rajdhani** for the entire interface. Use weight and size for hierarchy:
   Medium for body, SemiBold for titles, Bold sparingly. Letter spacing is
   slightly positive at small sizes.
@@ -83,8 +83,9 @@ the current location.
 ## Views
 
 **List** is the default on tiling WMs. One row per entry: type icon, name
-(flex), size, modified, kind. Rows are 38 px high, with a 2 px focus ring and a
-subtle selection fill.
+(flex), size, modified, kind. Rows are 38 px high, with a subtle selection
+fill. The current row is the only keyboard caret — there is no focus ring
+in tab content (see `docs/decisions/0001-no-focus-states-in-tabs.md`).
 
 **Icons** is the default on desktop environments and is the app’s only image
 grid. A responsive grid with large icons — 96 px by default, selectable at
@@ -163,14 +164,18 @@ discoverable without documentation.
 
 - Every icon-only control has `Accessible.name` and a tooltip.
 - File and place delegates expose name, description, and selected state.
-- Focus is always visible; the focus ring uses the accent color and a 2 px
-  outline with sufficient contrast in both themes.
-- Dialogs trap focus, restore it on close, and accept `Enter`/`Escape`.
+- Inside tabs there are no focus states and no Tab stops on chrome
+  controls: the current item is the only keyboard caret, and a widget
+  never combines an indicator fill with a focus ring. See
+  `docs/decisions/0001-no-focus-states-in-tabs.md`.
+- Dialogs are the exception: visible focus (accent, 2 px outline, both
+  themes), trapped, deterministic safe default, `Enter`/`Escape`
+  accepted, and closing returns to the tab's current item.
 - Status changes and errors are announced through a toast with an accessible
   name; destructive actions require confirmation.
 - Animations can be disabled; the interface remains fully usable without them.
-- Text contrast targets WCAG AA: 4.5:1 for body, 3:1 for large text and focus
-  indicators.
+- Text contrast targets WCAG AA: 4.5:1 for body, 3:1 for large text and
+  dialog focus indicators.
 
 ## Empty, loading, and error states
 

@@ -147,8 +147,11 @@ installed applications.
 
 - Every interactive custom item has an `Accessible.name`; icon-only controls
   have a text alternative.
-- Focus is always visible and every action is reachable without a pointer.
-- Dialogs trap focus, restore it on close, and accept `Enter` / `Escape`.
+- No focus states inside tabs: keys route by mode and act on the current
+  item, and every action is reachable without a pointer via current-item
+  commands and shortcuts. See `docs/decisions/0001-no-focus-states-in-tabs.md`.
+- Dialogs keep visible, trapped focus with a deterministic safe default,
+  accept `Enter` / `Escape`, and return to the tab's current item on close.
 - Animations respect `Theme.animations` and reduced-motion preferences.
 
 ## Deferred
