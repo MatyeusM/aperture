@@ -85,26 +85,67 @@ impl AppController {
             return;
         };
         let thread = self.qt_thread();
-        let watcher = FileWatcher::start(path, move || {
-            let settings = Settings::load(runtime::system());
-            let _ = thread.queue(move |mut object| {
-                object.as_mut().apply_external_settings(settings);
-            });
-        })
-        .ok();
-        self.as_mut().rust_mut().settings_watcher = watcher;
+        let generation = self.as_mut().rust_mut().settings_watch_gen.clone();
+        let token = generation.fetch_add(1, Ordering::SeqCst) + 1;
+
+        // Registration happens on a worker (it is a filesystem/watch
+        // syscall), with a short retry: on first run the config directory
+        // may not exist yet and the asynchronous settings save is what
+        // creates it. A failed start must not silently lose watching
+        // until restart.
+        std::thread::spawn(move || {
+            let mut watcher = None;
+            for _attempt in 0..80 {
+                if generation.load(Ordering::SeqCst) != token {
+                    return;
+                }
+                let callback_thread = thread.clone();
+                let callback_path = path.clone();
+                let started = FileWatcher::start(path.clone(), move || {
+                    let seen_version = crate::runtime::settings_version();
+                    // Malformed or missing files are ignored entirely:
+                    // falling back to defaults here would install them as
+                    // current settings and the next ordinary save would
+                    // overwrite the user's file with defaults.
+                    let Some(settings) = Settings::load_from(&callback_path) else {
+                        return;
+                    };
+                    let _ = callback_thread.queue(move |mut object| {
+                        if crate::runtime::settings_version() != seen_version {
+                            return; // superseded by a newer in-memory change
+                        }
+                        object.as_mut().apply_external_settings(settings);
+                    });
+                });
+                match started {
+                    Ok(started) => {
+                        watcher = Some(started);
+                        break;
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(25)),
+                }
+            }
+            if let Some(started) = watcher {
+                let _ = thread.queue(move |mut object| {
+                    if generation.load(Ordering::SeqCst) != token {
+                        return;
+                    }
+                    object.as_mut().rust_mut().settings_watcher = Some(started);
+                });
+            }
+        });
     }
 
     pub(crate) fn apply_external_settings(mut self: Pin<&mut Self>, settings: Settings) {
         {
-            let mut current = match runtime::settings().lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
-            };
+            let mut current = runtime::settings()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if *current == settings {
                 return;
             }
             *current = settings.clone();
+            runtime::bump_settings_version();
         }
 
         let reload = self.show_hidden != settings.show_hidden
@@ -152,7 +193,15 @@ impl AppController {
         let token = generation.load(Ordering::SeqCst);
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let changed = match aperture_core::listing::read_directory(&path, &options) {
+            let listing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                aperture_core::listing::read_directory(&path, &options)
+            }))
+            .unwrap_or_else(|_| {
+                Err(aperture_core::error::FsError::message(
+                    "directory re-read failed unexpectedly",
+                ))
+            });
+            let changed = match listing {
                 Ok(listing) => !aperture_core::listing::same_listing(&previous, &listing.entries),
                 Err(_) => true,
             };
@@ -234,7 +283,18 @@ impl AppController {
                 }
             }
             if !batch.is_empty() {
+                // The final partial batch gets the same generation checks
+                // as intermediate batches; without them a stale count can
+                // land after navigation/reload (and is then never
+                // recomputed, because recount only visits uncounted rows).
+                let listing_generation = generation.clone();
+                let counts = count_generation.clone();
                 let _ = thread.queue(move |mut object| {
+                    if listing_generation.load(Ordering::SeqCst) != token
+                        || counts.load(Ordering::SeqCst) != count_token
+                    {
+                        return;
+                    }
                     let mut roles = QVector_i32::default();
                     roles.append(crate::app_model::ROLE_ITEM_COUNT);
                     for (path, row, count) in batch {
@@ -283,13 +343,16 @@ impl AppController {
 
     pub fn set_filter(mut self: Pin<&mut Self>, text: QString) {
         self.as_mut().set_filter_text(text);
-        {
+        let new_visible = {
             let mut rust = self.as_mut().rust_mut();
             rust.filter = rust.filter_text.to_string();
-            rust.rebuild_visible();
-        }
+            rust.compute_visible()
+        };
         unsafe {
             self.as_mut().begin_reset_model();
+        }
+        self.as_mut().rust_mut().visible = new_visible;
+        unsafe {
             self.as_mut().end_reset_model();
         }
         let count = self.visible.len() as i32;
@@ -334,7 +397,9 @@ impl AppController {
 
     pub fn set_sort(mut self: Pin<&mut Self>, key: i32, ascending: bool) {
         let sort = sort_key_from_index(key);
-        self.as_mut().set_sort_key(key);
+        // Publish the clamped index actually used, so the property,
+        // options, and persisted settings cannot disagree.
+        self.as_mut().set_sort_key(sort_key_index(sort));
         self.as_mut().set_sort_ascending(ascending);
         {
             let mut rust = self.as_mut().rust_mut();

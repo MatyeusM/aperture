@@ -88,24 +88,90 @@ const ROLE_TOTAL: i32 = 0x0308;
 const ROLE_AVAILABLE: i32 = 0x0309;
 const ROLE_TOTAL_LABEL: i32 = 0x030A;
 
-#[derive(Default)]
 pub struct DevicesModelRust {
     devices: Vec<Device>,
     count: i32,
     loading: bool,
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    started: bool,
+    enumerating: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    refresh_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Default for DevicesModelRust {
+    fn default() -> Self {
+        Self {
+            devices: Vec::new(),
+            count: 0,
+            loading: false,
+            generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            started: false,
+            enumerating: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            refresh_pending: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+}
+
+/// Current mount table contents, for cheap change detection by the
+/// watcher thread started in `start`.
+fn read_mount_table() -> String {
+    std::fs::read_to_string("/proc/self/mounts").unwrap_or_default()
 }
 
 impl qobject::DevicesModel {
-    pub fn start(self: Pin<&mut Self>) {
-        self.refresh();
+    pub fn start(mut self: Pin<&mut Self>) {
+        if self.as_mut().rust_mut().started {
+            return;
+        }
+        self.as_mut().rust_mut().started = true;
+        self.as_mut().refresh();
+
+        // Watch the mount table so drives mounted after startup (udisks/
+        // udiskie automounting a plugged stick, an unmount, ...) appear
+        // and disappear without an app restart. Polling /proc/self/mounts
+        // is cheap and safe where inotify on procfs is not; enumeration
+        // (which statfs's every mount and can block on an unready drive)
+        // only runs on an actual change, on a worker, single-flight.
+        let thread = self.as_ref().qt_thread();
+        std::thread::spawn(move || {
+            let mut last = read_mount_table();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let current = read_mount_table();
+                if current != last {
+                    last = current;
+                    let _ = thread.queue(|mut object| object.as_mut().refresh());
+                }
+            }
+        });
     }
 
     pub fn refresh(mut self: Pin<&mut Self>) {
+        use std::sync::atomic::Ordering;
+        // Single-flight: enumeration can block inside the kernel on an
+        // unready volume. Never pile up blocked workers; remember the
+        // request and re-run when the in-flight enumeration applies.
+        let (enumerating, pending) = {
+            let rust = self.as_mut().rust_mut();
+            (rust.enumerating.clone(), rust.refresh_pending.clone())
+        };
+        if enumerating.swap(true, Ordering::SeqCst) {
+            pending.store(true, Ordering::SeqCst);
+            return;
+        }
         self.as_mut().set_loading(true);
+        let generation = self.as_mut().rust_mut().generation.clone();
+        let token = generation.fetch_add(1, Ordering::SeqCst) + 1;
         let thread = self.as_ref().qt_thread();
         std::thread::spawn(move || {
-            let devices = aperture_core::devices::devices();
-            let _ = thread.queue(move |mut object| object.as_mut().apply(devices));
+            let devices =
+                std::panic::catch_unwind(aperture_core::devices::devices).unwrap_or_default();
+            let _ = thread.queue(move |mut object| {
+                if generation.load(Ordering::SeqCst) != token {
+                    return; // a newer refresh superseded this enumeration
+                }
+                object.as_mut().apply(devices);
+            });
         });
     }
 
@@ -120,6 +186,17 @@ impl qobject::DevicesModel {
         let count = self.devices.len() as i32;
         self.as_mut().set_count(count);
         self.as_mut().set_loading(false);
+
+        // Release the single-flight slot; if a mount change arrived
+        // while enumerating, run the deferred refresh now.
+        let (enumerating, pending) = {
+            let rust = self.as_mut().rust_mut();
+            (rust.enumerating.clone(), rust.refresh_pending.clone())
+        };
+        enumerating.store(false, std::sync::atomic::Ordering::SeqCst);
+        if pending.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.as_mut().refresh();
+        }
     }
 
     pub fn data(&self, index: &QModelIndex, role: i32) -> QVariant {

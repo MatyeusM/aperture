@@ -61,6 +61,11 @@ pub struct AppControllerRust {
 
     pub(crate) watcher: Option<aperture_core::watch::FolderWatcher>,
     pub(crate) settings_watcher: Option<aperture_core::watch::FileWatcher>,
+    pub(crate) settings_watch_gen: Arc<AtomicU64>,
+    /// Sequence for background file operations; a completion whose
+    /// sequence is no longer the latest must not clear the busy state
+    /// or reload/toast over a newer operation.
+    pub(crate) op_generation: Arc<AtomicU64>,
     pub(crate) job: Option<std::sync::Arc<aperture_core::ops::Job>>,
     pub(crate) selection_paths: std::collections::HashSet<std::path::PathBuf>,
     pub(crate) current: PathBuf,
@@ -80,6 +85,7 @@ impl Default for AppControllerRust {
         let options = ListingOptions {
             show_hidden: settings.show_hidden,
             hide_desktop: !system.show_desktop_place(),
+            desktop_dir: system.desktop_dir.clone(),
             sort: settings.sort_key,
             ascending: settings.sort_ascending,
         };
@@ -145,6 +151,8 @@ impl Default for AppControllerRust {
             filter_text: QString::default(),
             watcher: None,
             settings_watcher: None,
+            settings_watch_gen: Arc::new(AtomicU64::new(0)),
+            op_generation: Arc::new(AtomicU64::new(0)),
             job: None,
             selection_paths: std::collections::HashSet::new(),
             current,
@@ -157,9 +165,28 @@ impl Default for AppControllerRust {
 
 impl AppControllerRust {
     pub(crate) fn rebuild_visible(&mut self) {
-        self.visible.clear();
+        self.visible = self.compute_visible();
+    }
+
+    /// The filtered index list for the current filter, without mutating
+    /// state — callers signaling `beginResetModel` compute this first and
+    /// assign it between the begin/end calls.
+    pub(crate) fn compute_visible(&self) -> Vec<usize> {
         let needle = self.filter.to_lowercase();
-        for (index, entry) in self.entries.iter().enumerate() {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| needle.is_empty() || entry.name.to_lowercase().contains(&needle))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Append visible indices for entries at `start..` only. Streamed
+    /// batches use this instead of rebuilding (and re-lowercasing) the
+    /// whole listing per batch, which was O(n²) on large folders.
+    pub(crate) fn append_visible(&mut self, start: usize) {
+        let needle = self.filter.to_lowercase();
+        for (index, entry) in self.entries.iter().enumerate().skip(start) {
             if needle.is_empty() || entry.name.to_lowercase().contains(&needle) {
                 self.visible.push(index);
             }

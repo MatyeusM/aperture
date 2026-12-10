@@ -12,6 +12,12 @@ use crate::app::qobject::AppController;
 use crate::app_props::properties_text;
 use crate::shared::{copy_uri_list, set_clipboard_bytes, to_paths};
 
+/// Serializes mutating file operations so rapid successive actions
+/// (rename-then-trash, paste-then-paste) execute in issue order instead
+/// of racing on independent threads. Completions are additionally
+/// sequenced by `op_generation`; this lock orders the work itself.
+static FILE_OP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl AppController {
     pub fn copy_paths(mut self: Pin<&mut Self>, paths: &QStringList, cut: bool) {
         let paths = to_paths(paths);
@@ -60,14 +66,33 @@ impl AppController {
         let destination = self.current.clone();
         let thread = self.qt_thread();
         let job = Arc::new(aperture_core::ops::Job::default());
+        // Starting a new transfer cancels the tracked one: overwriting
+        // `job` without cancelling would orphan the running operation
+        // (uncancellable, and its completion would clear the new job).
+        if let Some(previous) = self.job.as_ref() {
+            previous
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let op_generation = self.as_mut().rust_mut().op_generation.clone();
+        let seq = op_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         self.as_mut().rust_mut().job = Some(job.clone());
         self.as_mut().set_operation_busy(true);
         self.as_mut().set_operation_progress(-1.0);
         self.as_mut()
             .set_operation_label(QString::from(format!("{label} {} items", sources.len())));
         std::thread::spawn(move || {
-            let result = aperture_core::ops::transfer_with(&sources, &destination, cut, &job);
+            let _guard = FILE_OP_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                aperture_core::ops::transfer_with(&sources, &destination, cut, &job)
+            }))
+            .unwrap_or_else(|_| Err(FsError::message("The operation failed unexpectedly")));
             let _ = thread.queue(move |mut object| {
+                if op_generation.load(std::sync::atomic::Ordering::SeqCst) != seq {
+                    return; // superseded; newer operation owns busy state
+                }
                 object.as_mut().set_operation_busy(false);
                 object.as_mut().rust_mut().job = None;
                 match result {
@@ -212,7 +237,9 @@ impl AppController {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
-            let text = properties_text(&path);
+            let text =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| properties_text(&path)))
+                    .unwrap_or_else(|_| "Properties unavailable".into());
             let _ = thread.queue(move |mut object| {
                 object.as_mut().set_properties_title(QString::from(&title));
                 object.as_mut().set_properties_text(QString::from(&text));
@@ -254,7 +281,7 @@ impl AppController {
     }
 
     fn spawn_op_with<F>(
-        self: Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         op: F,
         success: Option<&'static str>,
         reload: bool,
@@ -262,27 +289,38 @@ impl AppController {
     ) where
         F: FnOnce() -> Result<(), FsError> + Send + 'static,
     {
-        let thread = self.qt_thread();
+        let thread = self.as_ref().qt_thread();
+        let op_generation = self.as_mut().rust_mut().op_generation.clone();
+        let seq = op_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         std::thread::spawn(move || {
-            let result = op();
-            let _ = thread.queue(move |mut object| match result {
-                Ok(()) => {
-                    if let Some(message) = success {
-                        object
-                            .as_mut()
-                            .notify(QString::from(message), QString::from("info"));
-                    }
-                    if reload {
-                        object.as_mut().reload();
-                        object.as_mut().recount_folders();
-                    }
-                    if trash {
-                        object.as_mut().trash_changed();
-                    }
+            let _guard = FILE_OP_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(op))
+                .unwrap_or_else(|_| Err(FsError::message("The operation failed unexpectedly")));
+            let _ = thread.queue(move |mut object| {
+                if op_generation.load(std::sync::atomic::Ordering::SeqCst) != seq {
+                    return; // a newer operation owns feedback/reload now
                 }
-                Err(error) => object
-                    .as_mut()
-                    .notify(QString::from(error.to_string()), QString::from("error")),
+                match result {
+                    Ok(()) => {
+                        if let Some(message) = success {
+                            object
+                                .as_mut()
+                                .notify(QString::from(message), QString::from("info"));
+                        }
+                        if reload {
+                            object.as_mut().reload();
+                            object.as_mut().recount_folders();
+                        }
+                        if trash {
+                            object.as_mut().trash_changed();
+                        }
+                    }
+                    Err(error) => object
+                        .as_mut()
+                        .notify(QString::from(error.to_string()), QString::from("error")),
+                }
             });
         });
     }

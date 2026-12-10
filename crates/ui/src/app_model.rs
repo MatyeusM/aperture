@@ -31,16 +31,28 @@ const ROLE_EXTENSION: i32 = 0x010F;
 const ROLE_IS_DESKTOP: i32 = 0x0110;
 pub(crate) const ROLE_ITEM_COUNT: i32 = 0x0111;
 
+/// Cumulative scanner counters carried with each streamed batch.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BatchCounts {
+    pub hidden: usize,
+    pub total: u64,
+    pub errors: usize,
+}
+
 impl AppController {
     pub(crate) fn apply_batch(
         mut self: Pin<&mut Self>,
         entries: Vec<FileEntry>,
-        hidden: usize,
-        total: u64,
+        counts: BatchCounts,
         done: bool,
         sort: SortKey,
         ascending: bool,
     ) {
+        let BatchCounts {
+            hidden,
+            total,
+            errors,
+        } = counts;
         let generation = self.generation.load(Ordering::SeqCst);
 
         // The first batch of a new generation replaces the old directory.
@@ -97,24 +109,51 @@ impl AppController {
             }
         } else {
             let before = self.visible.len() as i32;
+            // Qt's contract: beginInsertRows precedes the data change.
+            // Count how many of the incoming entries pass the filter
+            // first, signal, then mutate (append-only, so the visible
+            // indices appended afterwards match the signaled range).
+            let (start, added) = {
+                let needle = self.filter.to_lowercase();
+                let added = entries
+                    .iter()
+                    .filter(|entry| {
+                        needle.is_empty() || entry.name.to_lowercase().contains(&needle)
+                    })
+                    .count() as i32;
+                (self.entries.len(), added)
+            };
+            if added > 0 {
+                unsafe {
+                    self.as_mut().begin_insert_rows(
+                        &QModelIndex::default(),
+                        before,
+                        before + added - 1,
+                    );
+                }
+            }
             {
                 let mut rust = self.as_mut().rust_mut();
                 rust.entries.extend(entries);
                 rust.hidden_count = hidden as i32;
-                rust.rebuild_visible();
+                rust.append_visible(start);
             }
-            let after = self.visible.len() as i32;
-            if after > before {
+            if added > 0 {
                 unsafe {
-                    self.as_mut()
-                        .begin_insert_rows(&QModelIndex::default(), before, after - 1);
                     self.as_mut().end_insert_rows();
                 }
             }
         }
 
         let count = self.visible.len() as i32;
-        let summary = self.summary_text();
+        // Entries that failed to read are counted by the scanner; surface
+        // incompleteness in the summary instead of letting the folder
+        // silently look merely smaller than it is.
+        let summary = if done && errors > 0 {
+            format!("{} · some items could not be read", self.summary_text())
+        } else {
+            self.summary_text()
+        };
         self.as_mut().set_hidden_count(hidden as i32);
         self.as_mut().set_visible_count(count);
         self.as_mut().set_summary(QString::from(&summary));

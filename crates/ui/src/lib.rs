@@ -32,7 +32,7 @@ use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 /// Start the Qt event loop and load the QML scene.
 ///
 /// `runtime::init` must have been called by the application first.
-pub fn run() {
+pub fn run() -> i32 {
     let mut app = QGuiApplication::new();
     if let Some(app) = app.as_mut() {
         app.set_application_name(&QString::from("Aperture"));
@@ -41,12 +41,15 @@ pub fn run() {
         app.set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
     }
 
+    static ROOT_CREATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let mut engine = QQmlApplicationEngine::new();
     if let Some(engine) = engine.as_mut() {
         engine
             .on_object_created(|_, object, _| {
                 if object.is_null() {
                     eprintln!("Aperture: root QML object is null");
+                } else {
+                    ROOT_CREATED.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             })
             .release();
@@ -70,5 +73,14 @@ pub fn run() {
         eprintln!("Aperture: Qt messages during QML load:\n{captured}");
     }
 
-    let _code = app.pin_mut().exec();
+    // A failed QML load must fail fast, not enter the event loop
+    // windowless and hang forever.
+    if !ROOT_CREATED.load(std::sync::atomic::Ordering::SeqCst) {
+        eprintln!("Aperture: no root QML object; exiting");
+        return 1;
+    }
+
+    let code = app.pin_mut().exec();
+    runtime::flush_settings();
+    code
 }

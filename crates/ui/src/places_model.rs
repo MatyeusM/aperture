@@ -91,15 +91,20 @@ pub struct PlacesModelRust {
     places: Vec<Place>,
     count: i32,
     trash_empty: bool,
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Default for PlacesModelRust {
     fn default() -> Self {
-        let places = build();
+        // Start empty: building places reads XDG user-dirs from disk,
+        // which must not happen synchronously when QML constructs this
+        // singleton on the Qt thread. Main.qml calls refresh() on
+        // completion, which builds on a worker.
         Self {
-            count: places.len() as i32,
-            places,
+            count: 0,
+            places: Vec::new(),
             trash_empty: true,
+            generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 }
@@ -107,29 +112,49 @@ impl Default for PlacesModelRust {
 fn build() -> Vec<Place> {
     let usage = runtime::settings()
         .lock()
-        .map(|settings| settings.place_usage.clone())
-        .unwrap_or_default();
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .place_usage
+        .clone();
     places_for_usage(runtime::system(), &usage)
 }
 
 impl qobject::PlacesModel {
     pub fn refresh(mut self: Pin<&mut Self>) {
-        let places = build();
-        unsafe {
-            self.as_mut().begin_reset_model();
-        }
-        self.as_mut().rust_mut().places = places;
-        unsafe {
-            self.as_mut().end_reset_model();
-        }
-        let count = self.places.len() as i32;
-        self.as_mut().set_count(count);
+        use std::sync::atomic::Ordering;
+        let generation = self.as_mut().rust_mut().generation.clone();
+        let token = generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let thread = self.qt_thread();
+
+        // Building places reads user-dirs.dirs and friends: worker only,
+        // and only the latest refresh may apply.
+        let build_thread = thread.clone();
+        let build_generation = generation.clone();
+        std::thread::spawn(move || {
+            let places = std::panic::catch_unwind(build).unwrap_or_default();
+            let _ = build_thread.queue(move |mut object| {
+                if build_generation.load(Ordering::SeqCst) != token {
+                    return;
+                }
+                unsafe {
+                    object.as_mut().begin_reset_model();
+                }
+                object.as_mut().rust_mut().places = places;
+                unsafe {
+                    object.as_mut().end_reset_model();
+                }
+                let count = object.places.len() as i32;
+                object.as_mut().set_count(count);
+            });
+        });
 
         // Checking the trash can stat disks; keep it off the Qt thread.
-        let thread = self.qt_thread();
         std::thread::spawn(move || {
             let empty = aperture_core::ops::trash_is_empty();
-            let _ = thread.queue(move |mut object| object.as_mut().set_trash_empty(empty));
+            let _ = thread.queue(move |mut object| {
+                if generation.load(Ordering::SeqCst) == token {
+                    object.as_mut().set_trash_empty(empty);
+                }
+            });
         });
     }
 

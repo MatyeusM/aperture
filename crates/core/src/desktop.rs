@@ -21,14 +21,44 @@ pub struct DesktopEntry {
     pub entry_type: Option<String>,
 }
 
+/// Upper bound on bytes read from a `.desktop` file. Real entries are a
+/// few KiB; anything larger is not a desktop entry we should trust with
+/// unbounded memory during a directory listing.
+const MAX_DESKTOP_BYTES: u64 = 1024 * 1024;
+
 impl DesktopEntry {
     pub fn parse(path: &Path) -> Option<Self> {
-        let bytes = fs::read(path).ok()?;
+        use std::io::Read;
+
+        // Gate on regular files first: opening a FIFO named `*.desktop`
+        // would block the listing worker until a writer appears, and a
+        // huge regular file would load entirely into memory.
+        let metadata = fs::metadata(path).ok()?;
+        if !metadata.is_file() || metadata.len() > MAX_DESKTOP_BYTES {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .ok()?
+            .take(MAX_DESKTOP_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() as u64 > MAX_DESKTOP_BYTES {
+            return None;
+        }
         parse_str(&String::from_utf8_lossy(&bytes))
     }
 
     pub fn icon_path(&self) -> Option<PathBuf> {
         self.icon.as_deref().and_then(resolve_icon)
+    }
+
+    /// Resolve `Icon=` with relative paths taken against the directory
+    /// containing the `.desktop` file.
+    pub fn icon_path_near(&self, base_dir: &Path) -> Option<PathBuf> {
+        self.icon
+            .as_deref()
+            .and_then(|icon| resolve_icon_near(icon, Some(base_dir)))
     }
 }
 
@@ -64,13 +94,13 @@ fn parse_str(text: &str) -> Option<DesktopEntry> {
         };
         let value = value.trim();
         match key.trim() {
-            "Name" => entry.name = Some(value.to_string()),
-            "Icon" => entry.icon = Some(value.to_string()),
-            "Exec" => entry.exec = Some(value.to_string()),
+            "Name" => entry.name = Some(unescape_desktop(value)),
+            "Icon" => entry.icon = Some(unescape_desktop(value)),
+            "Exec" => entry.exec = Some(unescape_desktop(value)),
             "Terminal" => entry.terminal = value.eq_ignore_ascii_case("true"),
             "Hidden" => entry.hidden = value.eq_ignore_ascii_case("true"),
             "NoDisplay" => entry.no_display = value.eq_ignore_ascii_case("true"),
-            "Type" => entry.entry_type = Some(value.to_string()),
+            "Type" => entry.entry_type = Some(unescape_desktop(value)),
             _ => {}
         }
     }
@@ -78,15 +108,46 @@ fn parse_str(text: &str) -> Option<DesktopEntry> {
     saw_entry.then_some(entry)
 }
 
+/// Decode desktop-entry escape sequences (`\s`, `\n`, `\t`, `\r`, `\\`).
+/// An escaped space is how a value carries significant leading/trailing
+/// spaces, which the plain `trim()` above would otherwise destroy.
+fn unescape_desktop(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(character) = chars.next() {
+        if character == '\\' {
+            match chars.next() {
+                Some('s') => out.push(' '),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
+
 /// The icon for a `.desktop` file, if it declares one that can be resolved.
 pub fn icon_for(path: &Path) -> Option<PathBuf> {
-    parse(path)?.icon_path()
+    let entry = parse(path)?;
+    match path.parent() {
+        Some(parent) => entry.icon_path_near(parent),
+        None => entry.icon_path(),
+    }
 }
 
 /// Resolve an `Icon=` value. Absolute paths and `~/` paths are used directly;
 /// names are searched in the XDG icon directories, hicolor first, then the
 /// installed themes and pixmap folders.
 pub fn resolve_icon(icon: &str) -> Option<PathBuf> {
+    resolve_icon_near(icon, None)
+}
+
+fn resolve_icon_near(icon: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
     let icon = icon.trim();
     if icon.is_empty() {
         return None;
@@ -95,19 +156,41 @@ pub fn resolve_icon(icon: &str) -> Option<PathBuf> {
         return Some(path);
     }
     if icon.contains('/') {
-        return None;
+        // Relative icon paths (e.g. `./pixmaps/app.png`) resolve against
+        // the .desktop file's directory when we know it.
+        let base = base_dir?;
+        let candidate = base.join(icon);
+        return candidate.is_file().then_some(candidate);
     }
+
+    // `Icon=firefox.png` names a file, not a theme name: searching for
+    // `firefox.png.png` would never match, so strip a known extension.
+    let search_name: &str = ["svg", "png", "xpm"]
+        .iter()
+        .find_map(|extension| {
+            icon.strip_suffix(&format!(".{extension}"))
+                .filter(|stem| !stem.is_empty())
+        })
+        .unwrap_or(icon);
 
     let cache = icon_cache();
     if let Ok(cache) = cache.lock()
-        && let Some(cached) = cache.get(icon)
+        && let Some(cached) = cache.get(search_name)
     {
         return cached.clone();
     }
 
-    let resolved = search_icon_in(&icon_roots(), icon);
-    if let Ok(mut cache) = cache.lock() {
-        cache.insert(icon.to_string(), resolved.clone());
+    let resolved = search_icon_in(&icon_roots(), search_name);
+    // Cache hits only, bounded: caching misses forever would hide an
+    // icon installed mid-session until restart, and an unbounded cache
+    // fed by untrusted .desktop files grows without limit.
+    if let Some(path) = &resolved
+        && let Ok(mut cache) = cache.lock()
+    {
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(search_name.to_string(), Some(path.clone()));
     }
     resolved
 }
@@ -140,9 +223,16 @@ fn icon_roots() -> Vec<PathBuf> {
         roots.push(home.join(".icons"));
     }
 
-    let data_dirs =
-        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
-    for directory in data_dirs.split(':').filter(|part| !part.is_empty()) {
+    // Empty XDG_DATA_DIRS is invalid per spec and means the defaults;
+    // relative entries would search the process working directory.
+    let data_dirs = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    for directory in data_dirs
+        .split(':')
+        .filter(|part| !part.is_empty() && Path::new(part).is_absolute())
+    {
         let directory = PathBuf::from(directory);
         roots.push(directory.join("icons"));
         roots.push(directory.join("pixmaps"));
@@ -179,9 +269,15 @@ fn find_in_icon_root(root: &Path, name: &str) -> Option<PathBuf> {
         return Some(path);
     }
 
-    let entries = fs::read_dir(root).ok()?;
-    for entry in entries.flatten() {
-        let theme = entry.path();
+    // Sort theme directories so the winner does not depend on raw
+    // filesystem iteration order (hicolor above always wins first).
+    let mut themes: Vec<PathBuf> = fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    themes.sort();
+    for theme in themes {
         if !theme.is_dir() {
             continue;
         }
@@ -199,31 +295,44 @@ fn find_in_icon_root(root: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn find_in_theme(theme: &Path, name: &str) -> Option<PathBuf> {
-    let scalable = theme
-        .join("scalable")
-        .join("apps")
-        .join(format!("{name}.svg"));
-    if scalable.is_file() {
-        return Some(scalable);
-    }
+    // Applications normally declare app icons, but an Icon= name can also
+    // live in devices/places/status/actions/... categories.
+    for category in [
+        "apps",
+        "devices",
+        "places",
+        "status",
+        "actions",
+        "emblems",
+        "mimetypes",
+        "categories",
+    ] {
+        let scalable = theme
+            .join("scalable")
+            .join(category)
+            .join(format!("{name}.svg"));
+        if scalable.is_file() {
+            return Some(scalable);
+        }
 
-    for size in ["256x256", "128x128", "64x64", "48x48", "32x32", "16x16"] {
-        for extension in ["png", "svg", "xpm"] {
-            let path = theme
-                .join(size)
-                .join("apps")
-                .join(format!("{name}.{extension}"));
+        for size in ["256x256", "128x128", "64x64", "48x48", "32x32", "16x16"] {
+            for extension in ["png", "svg", "xpm"] {
+                let path = theme
+                    .join(size)
+                    .join(category)
+                    .join(format!("{name}.{extension}"));
+                if path.is_file() {
+                    return Some(path);
+                }
+            }
+        }
+
+        let dir = theme.join(category);
+        for extension in ["svg", "png", "xpm"] {
+            let path = dir.join(format!("{name}.{extension}"));
             if path.is_file() {
                 return Some(path);
             }
-        }
-    }
-
-    let apps = theme.join("apps");
-    for extension in ["svg", "png", "xpm"] {
-        let path = apps.join(format!("{name}.{extension}"));
-        if path.is_file() {
-            return Some(path);
         }
     }
     None

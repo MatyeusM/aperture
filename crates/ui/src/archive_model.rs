@@ -142,6 +142,9 @@ pub struct ArchiveModelRust {
     pub(crate) info: Option<ArchiveInfo>,
     pub(crate) listing: ArchiveListing,
     pub(crate) password: Option<String>,
+    /// Bumped on every `open`/list spawn. Worker completions carrying an
+    /// older token are stale and must not overwrite the current archive.
+    pub(crate) generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 
     pub(crate) archive_path: QString,
     pub(crate) archive_name: QString,
@@ -166,6 +169,7 @@ impl Default for ArchiveModelRust {
             info: None,
             listing: empty_listing(),
             password: None,
+            generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             archive_path: QString::default(),
             archive_name: QString::default(),
             current_path: QString::default(),
@@ -235,13 +239,17 @@ impl qobject::ArchiveModel {
         self.as_mut().set_can_go_up(false);
         self.as_mut().set_count(0);
         self.as_mut().set_message(QString::default());
+        self.as_mut().set_extracting(false);
+        unsafe {
+            self.as_mut().begin_reset_model();
+        }
         {
             let mut rust = self.as_mut().rust_mut();
             rust.info = None;
             rust.listing = empty_listing();
+            rust.extracting = false;
         }
         unsafe {
-            self.as_mut().begin_reset_model();
             self.as_mut().end_reset_model();
         }
         self.as_mut()
@@ -292,12 +300,29 @@ impl qobject::ArchiveModel {
         self.set_message(QString::default());
     }
 
-    fn spawn_list(self: Pin<&mut Self>, path: std::path::PathBuf) {
-        let thread = self.qt_thread();
+    fn spawn_list(mut self: Pin<&mut Self>, path: std::path::PathBuf) {
+        use std::sync::atomic::Ordering;
+        let thread = self.as_ref().qt_thread();
         let password = self.password.clone();
+        let generation = self.as_mut().rust_mut().generation.clone();
+        let token = generation.fetch_add(1, Ordering::SeqCst) + 1;
         std::thread::spawn(move || {
-            let result = aperture_core::archive::list(&path, password.as_deref());
-            let _ = thread.queue(move |mut object| object.as_mut().handle_list(result));
+            // A panicking parser must surface as an error state, not a
+            // permanently-loading tab.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                aperture_core::archive::list(&path, password.as_deref())
+            }))
+            .unwrap_or_else(|_| {
+                Err(aperture_core::error::ArchiveError::Corrupt(
+                    "archive listing failed unexpectedly".into(),
+                ))
+            });
+            let _ = thread.queue(move |mut object| {
+                if generation.load(Ordering::SeqCst) != token {
+                    return; // superseded by a newer open/reload/password
+                }
+                object.as_mut().handle_list(result);
+            });
         });
     }
 

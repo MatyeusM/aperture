@@ -1,28 +1,39 @@
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::archive::path::{
-    create_symlink, prepare_parent, resolve_symlink_target, safe_relative_path,
+    create_regular_file, create_symlink, ensure_directory, prepare_parent,
+    resolve_symlink_target_with_links, safe_relative_path,
 };
 use crate::archive::{
-    ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractReport, zip_time_to_system_time,
+    ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractReport, MAX_ENTRIES, MAX_SYMLINK_TARGET_BYTES,
+    MAX_TOTAL_BYTES, enforce_limits, zip_time_to_system_time,
 };
 use crate::error::ArchiveError;
 
 pub fn list(path: &Path, format: ArchiveFormat) -> Result<ArchiveInfo, ArchiveError> {
     let file = File::open(path).map_err(|error| ArchiveError::io(path, error))?;
     let mut archive = zip::ZipArchive::new(file)?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(ArchiveError::Corrupt(format!(
+            "archive has more than {MAX_ENTRIES} entries"
+        )));
+    }
     let mut entries = Vec::with_capacity(archive.len());
 
     for index in 0..archive.len() {
         // `by_index_raw` reads metadata only; encrypted entries still list.
         let file = archive.by_index_raw(index)?;
-        let raw = match file.name() {
-            Ok(name) => name.into_owned(),
-            Err(_) => String::from_utf8_lossy(file.name_raw()).into_owned(),
+        let (raw, name_is_utf8) = match file.name() {
+            Ok(name) => (name.into_owned(), true),
+            Err(_) => (String::from_utf8_lossy(file.name_raw()).into_owned(), false),
         };
         let mut entry = ArchiveEntry::from_raw(&raw);
+        // Non-UTF-8 names display lossily but cannot be extracted by the
+        // path we checked; never present them as safe.
+        entry.safe &= name_is_utf8;
         entry.is_dir = file.is_dir();
         entry.is_symlink = file.is_symlink();
         entry.size = file.size();
@@ -33,6 +44,7 @@ pub fn list(path: &Path, format: ArchiveFormat) -> Result<ArchiveInfo, ArchiveEr
         entries.push(entry);
     }
 
+    enforce_limits(&entries)?;
     Ok(ArchiveInfo::new(path, format, entries))
 }
 
@@ -48,6 +60,44 @@ pub fn extract(
         fs::canonicalize(destination).map_err(|error| ArchiveError::io(destination, error))?;
     let mut report = ExtractReport::new(destination);
     let mut symlinks: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+
+    // Pre-pass over declared metadata: reject too-many/too-large archives,
+    // encrypted-without-password, non-UTF-8 and unsafe names *before*
+    // writing anything, so a bad archive never leaves a partial tree
+    // behind for these failures.
+    if archive.len() > MAX_ENTRIES {
+        return Err(ArchiveError::Corrupt(format!(
+            "archive has more than {MAX_ENTRIES} entries"
+        )));
+    }
+    {
+        let mut declared_total: u64 = 0;
+        for index in 0..archive.len() {
+            let raw_file = archive.by_index_raw(index)?;
+            if raw_file.encrypted() && password.is_none_or(|password| password.is_empty()) {
+                return Err(ArchiveError::PasswordRequired);
+            }
+            declared_total = declared_total.saturating_add(raw_file.size());
+            if declared_total > MAX_TOTAL_BYTES {
+                return Err(ArchiveError::Corrupt(format!(
+                    "archive expands to more than {MAX_TOTAL_BYTES} bytes"
+                )));
+            }
+            let raw = match raw_file.name() {
+                Ok(name) => name.into_owned(),
+                Err(_) => {
+                    return Err(ArchiveError::UnsafePath(
+                        String::from_utf8_lossy(raw_file.name_raw()).into_owned(),
+                    ));
+                }
+            };
+            if raw_file.enclosed_name().is_none() {
+                return Err(ArchiveError::UnsafePath(raw));
+            }
+            safe_relative_path(&raw)?;
+        }
+    }
 
     for index in 0..archive.len() {
         let encrypted = archive.by_index_raw(index)?.encrypted();
@@ -81,22 +131,47 @@ pub fn extract(
             continue;
         }
 
-        let out_path = destination.join(&relative);
+        let out_path = root.join(&relative);
 
         if file.is_dir() {
+            if !seen.insert(relative.clone()) {
+                continue;
+            }
             prepare_parent(&root, &out_path)?;
-            fs::create_dir_all(&out_path).map_err(|error| ArchiveError::io(&out_path, error))?;
+            ensure_directory(&out_path)?;
             report.folders += 1;
             continue;
         }
 
+        // Duplicate entries (same normalized destination) must not
+        // silently overwrite an earlier entry's data.
+        if !seen.insert(relative.clone()) {
+            report
+                .skipped
+                .push(format!("{} (duplicate entry)", relative.display()));
+            continue;
+        }
+
         if file.is_symlink() {
+            if file.size() > MAX_SYMLINK_TARGET_BYTES {
+                report
+                    .skipped
+                    .push(format!("{} (symlink target too large)", relative.display()));
+                continue;
+            }
             let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)
+            file.by_ref()
+                .take(MAX_SYMLINK_TARGET_BYTES + 1)
+                .read_to_end(&mut bytes)
                 .map_err(|error| ArchiveError::io(&out_path, error))?;
             match String::from_utf8(bytes) {
-                Ok(target) if !target.is_empty() => {
-                    symlinks.push((relative, PathBuf::from(target)));
+                Ok(target)
+                    if !target.is_empty() && (target.len() as u64) <= MAX_SYMLINK_TARGET_BYTES =>
+                {
+                    // Backslash targets are Windows-style separators; store
+                    // the normalized target so validation and the created
+                    // link agree on Unix.
+                    symlinks.push((relative, PathBuf::from(target.replace('\\', "/"))));
                 }
                 _ => report
                     .skipped
@@ -106,29 +181,48 @@ pub fn extract(
         }
 
         prepare_parent(&root, &out_path)?;
-        let mut output =
-            File::create(&out_path).map_err(|error| ArchiveError::io(&out_path, error))?;
-        report.bytes +=
-            io::copy(&mut file, &mut output).map_err(|error| ArchiveError::io(&out_path, error))?;
+        let mut output = create_regular_file(&out_path)?;
+        let remaining = MAX_TOTAL_BYTES.saturating_sub(report.bytes);
+        let copied = io::copy(&mut file.by_ref().take(remaining + 1), &mut output)
+            .map_err(|error| ArchiveError::io(&out_path, error))?;
+        drop(output);
+        if copied > remaining {
+            let _ = fs::remove_file(&out_path);
+            return Err(ArchiveError::Corrupt(format!(
+                "entry {} exceeds the maximum extractable size",
+                relative.display()
+            )));
+        }
+        report.bytes += copied;
         report.files += 1;
 
         #[cfg(unix)]
         if let Some(mode) = file.unix_mode() {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(mode & 0o777));
+            if let Err(error) =
+                fs::set_permissions(&out_path, fs::Permissions::from_mode(mode & 0o777))
+            {
+                report.skipped.push(format!(
+                    "{} (could not set permissions: {error})",
+                    relative.display()
+                ));
+            }
         }
     }
 
     // Symlinks are created only after every regular file. Otherwise an entry
     // like `dir -> /etc` followed by `dir/passwd` could escape the root.
+    // Validation expands other archived links the target traverses, so
+    // chains (`d -> .`, `evil -> d/../outside`) cannot escape lexically.
+    let links: HashMap<PathBuf, PathBuf> = symlinks.iter().cloned().collect();
     for (relative, target) in symlinks {
-        if resolve_symlink_target(&relative, &target).is_none() {
+        if resolve_symlink_target_with_links(&relative, &target, &links).is_none() {
             report
                 .skipped
                 .push(format!("{} (escaping symlink)", relative.display()));
             continue;
         }
-        let link_path = destination.join(&relative);
+        let link_path = root.join(&relative);
         if fs::symlink_metadata(&link_path).is_ok() {
             report
                 .skipped
@@ -261,5 +355,60 @@ mod tests {
             Path::new("target.txt")
         );
         assert!(fs::symlink_metadata(destination.join("bad-link")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_chain_cannot_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("chain.zip");
+        let file = File::create(&archive).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer.add_symlink("d", ".", options).unwrap();
+        writer
+            .add_symlink("evil", "d/../sibling.txt", options)
+            .unwrap();
+        writer.finish().unwrap();
+
+        let destination = dir.path().join("out");
+        let report = extract(&archive, &destination, None).unwrap();
+        assert!(
+            fs::symlink_metadata(destination.join("evil")).is_err(),
+            "chained escaping symlink must not be created"
+        );
+        assert!(
+            report.skipped.iter().any(|entry| entry.contains("evil")),
+            "skipped should name the escaping link: {report:?}",
+            report = report.skipped
+        );
+    }
+
+    #[test]
+    fn extraction_does_not_follow_preexisting_final_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, b"precious").unwrap();
+        let destination = dir.path().join("out");
+        std::fs::create_dir(&destination).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&victim, destination.join("a.txt")).unwrap();
+
+        let archive = dir.path().join("test.zip");
+        make_zip(&archive, &[("a.txt", b"evil")]);
+        let report = extract(&archive, &destination, None).unwrap();
+        assert_eq!(report.files, 1);
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+        assert_eq!(std::fs::read(destination.join("a.txt")).unwrap(), b"evil");
+    }
+
+    #[test]
+    fn renamed_zip_is_detected_by_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("payload.rar");
+        make_zip(&archive, &[("hello.txt", b"hi")]);
+        let info = crate::archive::list(&archive, None).unwrap();
+        assert_eq!(info.format, ArchiveFormat::Zip);
+        assert_eq!(info.file_count, 1);
     }
 }

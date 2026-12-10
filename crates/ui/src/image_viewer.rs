@@ -69,6 +69,9 @@ fn preview_path(path: &Path) -> (PathBuf, Option<String>) {
 }
 
 pub struct ImageViewerRust {
+    /// Bumped on every open/show. Worker completions with an older token
+    /// are stale and must not overwrite the current image's URL/info.
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
     images: Vec<PathBuf>,
     image_path: QString,
     image_url: QString,
@@ -86,6 +89,7 @@ pub struct ImageViewerRust {
 impl Default for ImageViewerRust {
     fn default() -> Self {
         Self {
+            generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             images: Vec::new(),
             image_path: QString::default(),
             image_url: QString::default(),
@@ -114,20 +118,38 @@ impl qobject::ImageViewer {
         self.as_mut()
             .set_image_path(QString::from(path.to_string_lossy().as_ref()));
         self.as_mut().set_image_url(QString::from(file_uri(&path)));
+        use std::sync::atomic::Ordering;
+        let generation = self.generation.clone();
+        let token = generation.fetch_add(1, Ordering::SeqCst) + 1;
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let parent = path.parent().map(PathBuf::from).unwrap_or_default();
-            let images = aperture_core::image::images_in_directory(&parent);
-            let index = images.iter().position(|item| item == &path).unwrap_or(0);
-            let info = aperture_core::image::info(&path)
-                .map(|info| info.label)
-                .unwrap_or_else(|| "Image".into());
-            let (preview, preview_error) = preview_path(&path);
-            let _ = thread.queue(move |mut object| {
-                object
-                    .as_mut()
-                    .apply(images, index, path, preview, info, preview_error);
-            });
+            let handler_thread = thread.clone();
+            let handler_generation = generation.clone();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let parent = path.parent().map(PathBuf::from).unwrap_or_default();
+                let images = aperture_core::image::images_in_directory(&parent);
+                let index = images.iter().position(|item| item == &path).unwrap_or(0);
+                let info = aperture_core::image::info(&path)
+                    .map(|info| info.label)
+                    .unwrap_or_else(|| "Image".into());
+                let (preview, preview_error) = preview_path(&path);
+                let _ = thread.queue(move |mut object| {
+                    if generation.load(Ordering::SeqCst) != token {
+                        return; // superseded by a newer open/show
+                    }
+                    object
+                        .as_mut()
+                        .apply(images, index, path, preview, info, preview_error);
+                });
+            }));
+            if outcome.is_err() && handler_generation.load(Ordering::SeqCst) == token {
+                let _ = handler_thread.queue(move |mut object| {
+                    object.as_mut().set_loading(false);
+                    object
+                        .as_mut()
+                        .set_error(QString::from("The image could not be loaded"));
+                });
+            }
         });
     }
 
@@ -153,19 +175,33 @@ impl qobject::ImageViewer {
         if path.as_os_str().is_empty() {
             return;
         }
+        use std::sync::atomic::Ordering;
+        let generation = self.generation.clone();
+        let token = generation.load(Ordering::SeqCst);
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let result = copy_image(&path);
-            let _ = thread.queue(move |mut object| match result {
-                Ok(()) => {
-                    object.as_mut().set_message(QString::from("Image copied"));
-                    object.as_mut().set_message_kind(QString::from("info"));
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| copy_image(&path)))
+                    .unwrap_or_else(|_| {
+                        Err(aperture_core::error::FsError::message(
+                            "Copying the image failed unexpectedly",
+                        ))
+                    });
+            let _ = thread.queue(move |mut object| {
+                if generation.load(Ordering::SeqCst) != token {
+                    return; // the message would belong to another image now
                 }
-                Err(error) => {
-                    object
-                        .as_mut()
-                        .set_message(QString::from(error.to_string()));
-                    object.as_mut().set_message_kind(QString::from("error"));
+                match result {
+                    Ok(()) => {
+                        object.as_mut().set_message(QString::from("Image copied"));
+                        object.as_mut().set_message_kind(QString::from("info"));
+                    }
+                    Err(error) => {
+                        object
+                            .as_mut()
+                            .set_message(QString::from(error.to_string()));
+                        object.as_mut().set_message_kind(QString::from("error"));
+                    }
                 }
             });
         });
@@ -227,21 +263,38 @@ impl qobject::ImageViewer {
                 .unwrap_or_default(),
         ));
         self.as_mut().set_info(QString::from("Loading…"));
+        use std::sync::atomic::Ordering;
+        let generation = self.generation.clone();
+        let token = generation.fetch_add(1, Ordering::SeqCst) + 1;
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let info = aperture_core::image::info(&path)
-                .map(|info| info.label)
-                .unwrap_or_else(|| "Image".into());
-            let (preview, preview_error) = preview_path(&path);
-            let _ = thread.queue(move |mut object| {
-                object
-                    .as_mut()
-                    .set_image_url(QString::from(file_uri(&preview)));
-                object
-                    .as_mut()
-                    .set_error(QString::from(preview_error.unwrap_or_default().as_str()));
-                object.as_mut().set_info(QString::from(&info));
-            });
+            let handler_thread = thread.clone();
+            let handler_generation = generation.clone();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let info = aperture_core::image::info(&path)
+                    .map(|info| info.label)
+                    .unwrap_or_else(|| "Image".into());
+                let (preview, preview_error) = preview_path(&path);
+                let _ = thread.queue(move |mut object| {
+                    if generation.load(Ordering::SeqCst) != token {
+                        return; // a slower load for a previous image lost the race
+                    }
+                    object
+                        .as_mut()
+                        .set_image_url(QString::from(file_uri(&preview)));
+                    object
+                        .as_mut()
+                        .set_error(QString::from(preview_error.unwrap_or_default().as_str()));
+                    object.as_mut().set_info(QString::from(&info));
+                });
+            }));
+            if outcome.is_err() && handler_generation.load(Ordering::SeqCst) == token {
+                let _ = handler_thread.queue(move |mut object| {
+                    object
+                        .as_mut()
+                        .set_info(QString::from("Image metadata unavailable"));
+                });
+            }
         });
     }
 }

@@ -164,10 +164,18 @@ impl qobject::TabsModel {
         unsafe {
             self.as_mut().end_remove_rows();
         }
-        let last = self.tabs.len() as i32 - 1;
-        if self.active_index > last {
-            self.as_mut().rust_mut().active_index = last.max(0);
+        // Closing a tab before the active one shifts the active tab left;
+        // without this the same index silently activates the *next* tab
+        // and close_active then closes the wrong tab.
+        let mut active = self.as_mut().rust_mut().active_index;
+        if index < active {
+            active -= 1;
         }
+        let last = self.tabs.len() as i32 - 1;
+        if active > last {
+            active = last.max(0);
+        }
+        self.as_mut().rust_mut().active_index = active;
         self.as_mut().sync();
     }
 

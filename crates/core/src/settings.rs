@@ -123,7 +123,11 @@ impl Settings {
     /// malformed; callers decide which defaults to use.
     pub fn load_from(path: &Path) -> Option<Self> {
         let text = fs::read_to_string(path).ok()?;
-        toml::from_str(&text).ok()
+        let mut settings: Self = toml::from_str(&text).ok()?;
+        // A hand-edited settings file must not smuggle in values the UI
+        // cannot represent (icon_size is cast to i32 at the bridge).
+        settings.icon_size = settings.icon_size.clamp(16, 512);
+        Some(settings)
     }
 
     pub fn save(&self) -> Result<(), FsError> {

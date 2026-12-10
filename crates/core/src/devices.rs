@@ -33,6 +33,7 @@ pub struct Device {
 /// Enumerate mounted local drives. Blocking; call from a worker.
 pub fn devices() -> Vec<Device> {
     let Ok(disks) = Disks::new_with_refreshed_list() else {
+        eprintln!("aperture: disk enumeration failed; Devices section will be empty");
         return Vec::new();
     };
 
@@ -52,10 +53,13 @@ pub fn devices() -> Vec<Device> {
         };
         let device = Device::from_disk(disk, &raw_name);
 
-        // Btrfs subvolumes and bind mounts show up as separate entries with the
-        // same backing device. Keep the shortest mount point. Distinct drives
-        // that happen to share a label are kept because neither path contains
-        // the other.
+        // Btrfs subvolumes and bind mounts show up as separate entries for
+        // one backing device. `key` is sysinfo's device name for the share
+        // (the /dev source other subvolume mounts of the same pool also
+        // report); keep only the shortest mount point among entries with
+        // the same key whose paths nest. Distinct drives have distinct
+        // device sources, so two drives that merely share a friendly
+        // label and nest (both called "Backup") are both kept.
         if let Some((_, existing)) = collected.iter_mut().find(|(existing_key, existing)| {
             *existing_key == key
                 && (existing.path.starts_with(mount) || mount.starts_with(&existing.path))
@@ -85,7 +89,9 @@ impl Device {
         let mount = disk.mount_point();
         let file_system = disk.file_system().to_string_lossy().to_string();
         let total_space = disk.total_space();
-        let available_space = disk.available_space();
+        // Some filesystems (quotas, subvolume views) report more available
+        // than total; clamp so the sidebar never shows >100% free.
+        let available_space = disk.available_space().min(total_space);
         let name = friendly_name(mount, raw_name);
 
         let mut description = if file_system.is_empty() {
@@ -101,7 +107,8 @@ impl Device {
         }
 
         Self {
-            id: format!("device:{}", mount.display()),
+            // Debug escapes invalid UTF-8 distinctly, unlike display().
+            id: format!("device:{mount:?}"),
             name,
             path: mount.to_path_buf(),
             icon: "harddisk".into(),

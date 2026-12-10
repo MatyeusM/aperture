@@ -36,8 +36,7 @@ impl XdgDirs {
             videos: dirs::video_dir(),
             public: dirs::public_dir(),
             templates: dirs::template_dir(),
-            projects: std::env::var_os("XDG_PROJECTS_DIR")
-                .map(PathBuf::from)
+            projects: absolute_env("XDG_PROJECTS_DIR")
                 .or_else(|| dirs::home_dir().map(|home| home.join("Projects"))),
         }
     }
@@ -103,6 +102,9 @@ pub fn places_for_with(
     )];
 
     let mut xdg = xdg_places(system, dirs);
+    // Aliased XDG dirs (e.g. XDG_DOCUMENTS_DIR=$HOME) must not produce a
+    // second sidebar entry for a folder already listed.
+    xdg.retain(|place| place.path != system.home_dir);
     for place in &mut xdg {
         place.usage = usage.get(&place.id).copied().unwrap_or(0);
     }
@@ -126,9 +128,18 @@ pub fn places_for_with(
 
 /// XDG trash directory. Never stats it: an unready drive must not block the
 /// thread that builds the sidebar.
+/// An environment variable holding a directory path, accepted only when
+/// non-empty and absolute. The XDG basedir spec requires absolute values;
+/// an empty or relative override would otherwise silently relocate the
+/// trash (or projects) under the process working directory.
+fn absolute_env(key: &str) -> Option<PathBuf> {
+    let value = std::env::var_os(key)?;
+    let path = PathBuf::from(value);
+    path.is_absolute().then_some(path)
+}
+
 pub fn trash_directory() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
+    absolute_env("XDG_DATA_HOME")
         .or_else(dirs::data_dir)
         .map(|base| base.join("Trash"))
 }
@@ -142,8 +153,19 @@ pub fn is_trash_files_dir(path: &Path) -> bool {
     let Some(root) = path.parent() else {
         return false;
     };
-    root.file_name()
-        .is_some_and(|name| name == "Trash" || name.to_string_lossy().starts_with(".Trash-"))
+    root.file_name().is_some_and(|name| {
+        // Freedesktop per-user trash dirs are `.Trash-$uid`; requiring a
+        // numeric suffix keeps user folders like `~/.Trash-evil` (or a
+        // lookalike `~/.Trash-foo` planted by another app) from being
+        // treated as trash.
+        name == "Trash"
+            || name
+                .to_string_lossy()
+                .strip_prefix(".Trash-")
+                .is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                })
+    })
 }
 
 fn xdg_places(system: &SystemInfo, dirs: &XdgDirs) -> Vec<Place> {
@@ -226,6 +248,18 @@ fn xdg_places(system: &SystemInfo, dirs: &XdgDirs) -> Vec<Place> {
         "folder",
         "Templates folder",
     );
+
+    // Deduplicate aliased XDG folders, keeping the first (default-order)
+    // entry for each path.
+    let mut seen: Vec<PathBuf> = Vec::new();
+    places.retain(|place| {
+        if seen.contains(&place.path) {
+            false
+        } else {
+            seen.push(place.path.clone());
+            true
+        }
+    });
 
     places
 }

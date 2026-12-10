@@ -12,13 +12,17 @@ use crate::runtime;
 
 /// Update the in-memory settings and persist a snapshot on a worker.
 pub fn update_settings(update: impl FnOnce(&mut Settings)) {
-    let snapshot = runtime::settings().lock().ok().map(|mut settings| {
+    // Recover from a poisoned lock instead of silently skipping every
+    // future update for the rest of the process.
+    let snapshot = {
+        let mut settings = runtime::settings()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         update(&mut settings);
+        runtime::bump_settings_version();
         settings.clone()
-    });
-    if let Some(snapshot) = snapshot {
-        runtime::save_settings(snapshot);
-    }
+    };
+    runtime::save_settings(snapshot);
 }
 
 /// `~`-relative display path, matching the breadcrumb text.

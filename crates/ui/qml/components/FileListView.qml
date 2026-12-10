@@ -82,11 +82,11 @@ ListView {
             root.selection.setSingle(next, root.controller.rowPath(next));
     }
 
-    Keys.onUpPressed: {
+    Keys.onUpPressed: function(event) {
         move(-1);
         event.accepted = true;
     }
-    Keys.onDownPressed: {
+    Keys.onDownPressed: function(event) {
         move(1);
         event.accepted = true;
     }
@@ -269,7 +269,7 @@ ListView {
             drag.target: dragGhost
             drag.threshold: 8
 
-            onPressed: {
+            onPressed: function(mouse) {
                 row.forceActiveFocus();
                 root.currentIndex = row.index;
                 if (mouse.button === Qt.LeftButton) {
@@ -299,7 +299,7 @@ ListView {
                 }
             }
 
-            onReleased: {
+            onReleased: function(mouse) {
                 if (pendingCtrlToggle && !dragStarted && root.selection)
                     root.selection.toggle(row.index, row.path);
                 dragStarted = false;

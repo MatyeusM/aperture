@@ -13,6 +13,10 @@ pub struct ListingOptions {
     pub show_hidden: bool,
     /// Hide `~/Desktop` when the session has no desktop.
     pub hide_desktop: bool,
+    /// The configured XDG Desktop folder, when known. Hiding compares
+    /// against this exact path; `None` falls back to the literal `Desktop`
+    /// folder inside the home directory.
+    pub desktop_dir: Option<PathBuf>,
     pub sort: SortKey,
     pub ascending: bool,
 }
@@ -22,6 +26,7 @@ impl Default for ListingOptions {
         Self {
             show_hidden: false,
             hide_desktop: false,
+            desktop_dir: None,
             sort: SortKey::Name,
             ascending: true,
         }
@@ -39,6 +44,9 @@ pub struct ListingBatch {
     pub total_size: u64,
     /// True when the underlying directory iterator is exhausted.
     pub done: bool,
+    /// Cumulative count of entries that could not be read or classified
+    /// during this scan. Non-zero means the listing may be incomplete.
+    pub errors: usize,
 }
 
 /// A directory scan that yields entries as the OS returns them.
@@ -60,6 +68,22 @@ pub struct DirectoryScanner {
     hidden_count: usize,
     total_size: u64,
     done: bool,
+    skipped_errors: usize,
+    /// (device, inode) of the directory at open time, so a directory
+    /// replaced at the same path mid-scan stops instead of emitting
+    /// entries from the old inode under the new path's name.
+    dir_identity: Option<(u64, u64)>,
+}
+
+#[cfg(unix)]
+fn dir_identity_of(metadata: &fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn dir_identity_of(_metadata: &fs::Metadata) -> Option<(u64, u64)> {
+    None
 }
 
 impl DirectoryScanner {
@@ -85,6 +109,8 @@ impl DirectoryScanner {
             hidden_count: 0,
             total_size: 0,
             done: false,
+            skipped_errors: 0,
+            dir_identity: dir_identity_of(&metadata),
         })
     }
 
@@ -105,15 +131,34 @@ impl DirectoryScanner {
         let limit = limit.max(1);
         let mut entries = Vec::new();
 
-        while entries.len() < limit && !self.done {
+        // Bound total iterator work per call, not just returned entries:
+        // a directory of a million hidden files must still stream (and
+        // check for cancellation) between batches.
+        let max_scanned = limit.saturating_mul(16).max(limit);
+        let mut scanned = 0usize;
+
+        if !self.done
+            && let Some(identity) = self.dir_identity
+            && let Ok(current) = fs::metadata(&self.path)
+            && dir_identity_of(&current) != Some(identity)
+        {
+            // The directory at this path was replaced mid-scan. Stop
+            // rather than label old-inode entries with new-inode paths.
+            self.done = true;
+        }
+
+        while entries.len() < limit && scanned < max_scanned && !self.done {
             let Some(item) = self.read_dir.next() else {
                 self.done = true;
                 break;
             };
+            scanned += 1;
             let Ok(item) = item else {
+                self.skipped_errors += 1;
                 continue;
             };
             let Some(entry) = FileEntry::from_dir_entry(&item) else {
+                self.skipped_errors += 1;
                 continue;
             };
 
@@ -124,8 +169,14 @@ impl DirectoryScanner {
                 }
             }
 
-            if self.options.hide_desktop && self.is_home && entry.name == "Desktop" {
-                continue;
+            if self.options.hide_desktop {
+                let hide = match &self.options.desktop_dir {
+                    Some(desktop) => &entry.path == desktop,
+                    None => self.is_home && entry.name == "Desktop",
+                };
+                if hide {
+                    continue;
+                }
             }
 
             if !entry.is_dir {
@@ -139,6 +190,7 @@ impl DirectoryScanner {
             hidden_count: self.hidden_count,
             total_size: self.total_size,
             done: self.done,
+            errors: self.skipped_errors,
         }
     }
 }
@@ -218,13 +270,11 @@ pub fn recent_listings() -> &'static Mutex<RecentListings> {
 }
 
 pub fn listing_key(path: &Path, options: &ListingOptions) -> String {
+    // Debug of Path escapes invalid UTF-8 bytes distinctly; display()
+    // would collapse names differing only in invalid sequences.
     format!(
-        "{}\n{}\n{}\n{}\n{}",
-        path.display(),
-        options.show_hidden,
-        options.hide_desktop,
-        options.sort as i32,
-        options.ascending
+        "{:?}\n{}\n{}\n{}\n{}",
+        path, options.show_hidden, options.hide_desktop, options.sort as i32, options.ascending
     )
 }
 
@@ -243,18 +293,24 @@ pub fn item_count_bounded(
     };
     let mut count = 0;
     let mut scanned = 0;
-    for entry in entries.flatten() {
+    for entry in entries {
         if stop() {
             return -1;
+        }
+        // An unreadable entry makes the count a lower bound, not a fact.
+        let Ok(entry) = entry else {
+            return -1;
+        };
+        // Hidden entries count toward the work budget too, so a huge
+        // dotfile directory still hits the limit instead of scanning on.
+        scanned += 1;
+        if limit > 0 && scanned > limit {
+            return -2;
         }
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name.starts_with('.') && !show_hidden {
             continue;
-        }
-        scanned += 1;
-        if limit > 0 && scanned > limit {
-            return -2;
         }
         count += 1;
     }
@@ -277,6 +333,9 @@ pub fn same_listing(a: &[FileEntry], b: &[FileEntry]) -> bool {
             && left.icon == right.icon
             && left.description == right.description
             && left.hidden == right.hidden
+            && left.custom_icon == right.custom_icon
+            && left.is_symlink == right.is_symlink
+            && left.item_count == right.item_count
     })
 }
 
@@ -295,6 +354,7 @@ pub fn read_directory(path: &Path, options: &ListingOptions) -> Result<Directory
                 hidden_count,
                 total_size,
                 done,
+                errors: _,
             } = scanner.next_batch(512);
             entries.extend(batch);
             if done {

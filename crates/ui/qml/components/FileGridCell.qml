@@ -204,7 +204,7 @@ ItemDelegate {
         drag.target: dragGhost
         drag.threshold: 8
 
-        onPressed: {
+        onPressed: function(mouse) {
             cell.forceActiveFocus();
             if (cell.view)
                 cell.view.currentIndex = cell.flatIndex;
@@ -233,7 +233,7 @@ ItemDelegate {
             }
         }
 
-        onReleased: {
+        onReleased: function(mouse) {
             if (pendingCtrlToggle && !dragStarted && cell.selection)
                 cell.selection.toggle(cell.flatIndex, cell.path);
             dragStarted = false;

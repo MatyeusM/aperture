@@ -8,11 +8,14 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::time::SystemTime;
+use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
-use crate::archive::{ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractReport};
+use crate::archive::{ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractReport, enforce_limits};
 use crate::error::ArchiveError;
 
 const SEVEN_ZIP_NAMES: [&str; 3] = ["7z", "7zz", "7za"];
@@ -41,6 +44,17 @@ pub fn extract(
     if let Some(unsafe_entry) = info.entries.iter().find(|entry| !entry.safe) {
         return Err(ArchiveError::UnsafePath(unsafe_entry.path.clone()));
     }
+    enforce_limits(&info.entries)?;
+    // The external tool creates link targets unchecked: a symlink or
+    // hardlink entry can point anywhere, and the pre-listing only proves
+    // names safe. Refuse link entries entirely instead of trusting the
+    // tool to create them safely.
+    if let Some(link) = info.entries.iter().find(|entry| entry.is_symlink) {
+        return Err(ArchiveError::UnsafePath(format!(
+            "{} (link entries are refused)",
+            link.path
+        )));
+    }
 
     if let Some((name, tool)) = find_tool(&SEVEN_ZIP_NAMES) {
         run_7z_extract(path, destination, &name, &tool, password)?;
@@ -52,10 +66,34 @@ pub fn extract(
         ));
     }
 
+    // Do not fabricate success from the pre-listing: verify every listed
+    // entry actually materialized, and report the bytes on disk.
+    let mut actual_bytes: u64 = 0;
+    for entry in &info.entries {
+        let relative = crate::archive::safe_relative_path(&entry.path)?;
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let extracted = destination.join(&relative);
+        let metadata = fs::symlink_metadata(&extracted).map_err(|_| {
+            ArchiveError::Corrupt(format!("extraction incomplete: {} is missing", entry.path))
+        })?;
+        if entry.is_dir {
+            if !metadata.is_dir() {
+                return Err(ArchiveError::Corrupt(format!(
+                    "extraction incomplete: {} is not a folder",
+                    entry.path
+                )));
+            }
+        } else {
+            actual_bytes = actual_bytes.saturating_add(metadata.len());
+        }
+    }
+
     let mut report = ExtractReport::new(destination);
     report.files = info.file_count;
     report.folders = info.folder_count;
-    report.bytes = info.total_size;
+    report.bytes = actual_bytes;
     Ok(report)
 }
 
@@ -65,15 +103,16 @@ fn list_with_7z(
     tool: &Path,
     password: Option<&str>,
 ) -> Result<ArchiveInfo, ArchiveError> {
-    let output = Command::new(tool)
+    let mut command = Command::new(tool);
+    command
         .arg("l")
         .arg("-slt")
         .arg("-ba")
         .arg("-y")
         .arg(password_switch_7z(password))
         .arg("--")
-        .arg(path)
-        .output()
+        .arg(path);
+    let output = output_limited(command, Duration::from_secs(120))
         .map_err(|error| tool_io(path, name, error))?;
 
     if !output.status.success() {
@@ -94,11 +133,13 @@ fn list_with_unrar(
     tool: &Path,
     password: Option<&str>,
 ) -> Result<ArchiveInfo, ArchiveError> {
-    let output = Command::new(tool)
+    let mut command = Command::new(tool);
+    command
         .arg("lb")
         .arg(password_switch_unrar(password))
-        .arg(path)
-        .output()
+        .arg("--")
+        .arg(path);
+    let output = output_limited(command, Duration::from_secs(120))
         .map_err(|error| tool_io(path, name, error))?;
 
     if !output.status.success() {
@@ -130,18 +171,22 @@ fn run_7z_extract(
     let mut output_argument = OsString::from("-o");
     output_argument.push(destination.as_os_str());
 
-    let output = Command::new(tool)
+    let mut command = Command::new(tool);
+    command
         .arg("x")
+        .arg("-ba")
         .arg("-y")
         .arg(password_switch_7z(password))
         .arg(output_argument)
         .arg("--")
-        .arg(path)
-        .output()
+        .arg(path);
+    let output = output_limited(command, Duration::from_secs(600))
         .map_err(|error| tool_io(path, name, error))?;
 
-    // 7z uses exit code 1 for warnings where the extraction still succeeded.
-    if !output.status.success() && output.status.code() != Some(1) {
+    // Exit code 1 means warnings — including CRC failures and partially
+    // skipped entries. Extraction is verified entry-by-entry by the
+    // caller, but a warning exit must not be reported as clean success.
+    if !output.status.success() {
         return Err(tool_failure(name, &output, has_password(password)));
     }
     Ok(())
@@ -156,13 +201,14 @@ fn run_unrar_extract(
 ) -> Result<(), ArchiveError> {
     let archive = fs::canonicalize(path).map_err(|error| ArchiveError::io(path, error))?;
 
-    let output = Command::new(tool)
+    let mut command = Command::new(tool);
+    command
         .arg("x")
         .arg("-o+")
         .arg(password_switch_unrar(password))
         .current_dir(destination)
-        .arg(&archive)
-        .output()
+        .arg(&archive);
+    let output = output_limited(command, Duration::from_secs(600))
         .map_err(|error| tool_io(path, name, error))?;
 
     if !output.status.success() {
@@ -171,13 +217,114 @@ fn run_unrar_extract(
     Ok(())
 }
 
+const MAX_TOOL_OUTPUT: usize = 16 * 1024 * 1024;
+
+/// Run an external tool with piped output, a per-stream size cap, and a
+/// timeout that kills the child. `Command::output()` buffers unboundedly
+/// and waits forever; a crafted archive could exhaust memory before any
+/// post-hoc limit check ran.
+fn output_limited(mut command: Command, timeout: Duration) -> io::Result<Output> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let overflow = Arc::new(AtomicBool::new(false));
+
+    fn spawn_reader<R: Read + Send + 'static>(
+        mut source: R,
+        overflow: Arc<AtomicBool>,
+    ) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut buffer: Vec<u8> = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match source.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        if buffer.len() < MAX_TOOL_OUTPUT {
+                            let room = MAX_TOOL_OUTPUT - buffer.len();
+                            buffer.extend_from_slice(&chunk[..count.min(room)]);
+                            if count > room {
+                                overflow.store(true, Ordering::Relaxed);
+                            }
+                        } else {
+                            overflow.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+            buffer
+        })
+    }
+
+    let stdout_reader = spawn_reader(child.stdout.take().expect("piped stdout"), overflow.clone());
+    let stderr_reader = spawn_reader(child.stderr.take().expect("piped stderr"), overflow.clone());
+
+    let started = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => {
+                if overflow.load(Ordering::Relaxed) || started.elapsed() > timeout {
+                    timed_out = started.elapsed() > timeout;
+                    let _ = child.kill();
+                    break child.wait()?;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+
+    if timed_out {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "external tool timed out",
+        ));
+    }
+    if overflow.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "external tool output exceeded the size limit",
+        ));
+    }
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 fn find_tool(names: &[&str]) -> Option<(String, PathBuf)> {
     let path = env::var_os("PATH")?;
     for name in names {
         for directory in env::split_paths(&path) {
             let candidate = directory.join(name);
-            if candidate.is_file() {
-                return Some(((*name).to_string(), candidate));
+            // Resolve to an absolute, executable path now: a relative
+            // PATH component (or an empty one meaning ".") checked here
+            // would resolve inside the destination when unrar changes
+            // its working directory for extraction.
+            let resolved = fs::canonicalize(&candidate).unwrap_or(candidate);
+            let executable = {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::metadata(&resolved)
+                        .map(|metadata| {
+                            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                        })
+                        .unwrap_or(false)
+                }
+                #[cfg(not(unix))]
+                {
+                    resolved.is_file()
+                }
+            };
+            if executable {
+                return Some(((*name).to_string(), resolved));
             }
         }
     }
@@ -314,7 +461,10 @@ fn parse_tool_time(value: &str) -> Option<SystemTime> {
     if value.len() < 19 {
         return None;
     }
-    let naive = NaiveDateTime::parse_from_str(&value[..19], "%Y-%m-%d %H:%M:%S").ok()?;
+    // Byte-index slicing panics when byte 19 splits a multi-byte
+    // character in tool output; `get` returns None instead.
+    let prefix = value.get(..19)?;
+    let naive = NaiveDateTime::parse_from_str(prefix, "%Y-%m-%d %H:%M:%S").ok()?;
     Some(Utc.from_utc_datetime(&naive).into())
 }
 

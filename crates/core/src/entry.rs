@@ -117,18 +117,32 @@ impl FileEntry {
     /// Broken symlinks are represented rather than skipped: a file manager that
     /// silently loses entries is worse than one that shows a broken-link icon.
     pub fn from_dir_entry(entry: &fs::DirEntry) -> Option<Self> {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
+        Self::from_components(entry.path(), entry.file_name())
+    }
+
+    fn from_components(path: PathBuf, file_name: std::ffi::OsString) -> Option<Self> {
+        let name = file_name.to_string_lossy().into_owned();
         let link_meta = fs::symlink_metadata(&path).ok()?;
         let is_symlink = link_meta.file_type().is_symlink();
-        let metadata = if is_symlink {
-            fs::metadata(&path).ok()
+        // A symlink whose target cannot be stat'd is only "broken" when the
+        // target genuinely does not exist. Permission-denied (e.g. an
+        // execute-only parent on the way to the target) means the kind is
+        // unknown, not broken: classify it as a plain symlink using the
+        // link's own timestamps. Valid symlinks keep the target's kind so
+        // opening them (image viewer, archive tab, executable) still works.
+        let link_modified = link_meta.modified().ok();
+        let target_metadata = if is_symlink {
+            match fs::metadata(&path) {
+                Ok(metadata) => Some(Ok(metadata)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => Some(Err(())),
+            }
         } else {
-            Some(link_meta)
+            Some(Ok(link_meta))
         };
 
-        let (is_dir, size, modified, kind) = match metadata {
-            Some(metadata) => {
+        let (is_dir, size, modified, kind) = match target_metadata {
+            Some(Ok(metadata)) => {
                 let is_dir = metadata.is_dir();
                 let kind = kind_for(&path, is_dir, &metadata);
                 (
@@ -138,6 +152,7 @@ impl FileEntry {
                     kind,
                 )
             }
+            Some(Err(())) => (false, 0, link_modified, FileKind::Symlink),
             None => (false, 0, None, FileKind::BrokenLink),
         };
 
@@ -171,13 +186,21 @@ impl FileEntry {
     }
 
     pub fn from_path(path: &Path) -> Option<Self> {
-        let parent = path.parent()?;
-        let name = path.file_name()?.to_string_lossy();
-        let dir_entry = fs::read_dir(parent)
-            .ok()?
-            .filter_map(Result::ok)
-            .find(|entry| entry.file_name().to_string_lossy() == name)?;
-        Self::from_dir_entry(&dir_entry)
+        let file_name = path.file_name()?;
+        // Match on the exact OsStr, not the lossy display name: two entries
+        // differing only in invalid UTF-8 bytes share a lossy name, and
+        // `find` could return the wrong one.
+        if let Some(parent) = path.parent()
+            && let Ok(entries) = fs::read_dir(parent)
+            && let Some(entry) = entries
+                .filter_map(Result::ok)
+                .find(|entry| entry.file_name() == file_name)
+        {
+            return Self::from_dir_entry(&entry);
+        }
+        // Execute-only parents (mode 0111) cannot be listed but the entry
+        // itself is reachable by path: build directly from its metadata.
+        Self::from_components(path.to_path_buf(), file_name.to_os_string())
     }
 
     pub fn is_image(&self) -> bool {

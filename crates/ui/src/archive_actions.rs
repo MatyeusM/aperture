@@ -2,6 +2,7 @@
 
 use core::pin::Pin;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use cxx_qt::Threading;
 
@@ -53,25 +54,39 @@ impl ArchiveModel {
 
         let archive = PathBuf::from(self.archive_path.to_string());
         let password = self.password.clone();
+        let generation = self.generation.clone();
+        let token = generation.load(Ordering::SeqCst);
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let result = aperture_core::archive::extract_temporary(
-                &archive,
-                &entry_path,
-                password.as_deref(),
-            );
-            let _ = thread.queue(move |mut object| match result {
-                Ok(extracted) => {
-                    let path = cxx_qt_lib::QString::from(extracted.to_string_lossy().as_ref());
-                    if is_archive {
-                        object.as_mut().request_open_archive(path);
-                    } else if is_image {
-                        object.as_mut().request_open_image(path);
-                    } else {
-                        object.as_mut().request_open_file(path);
-                    }
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                aperture_core::archive::extract_temporary(
+                    &archive,
+                    &entry_path,
+                    password.as_deref(),
+                )
+            }))
+            .unwrap_or_else(|_| {
+                Err(aperture_core::error::ArchiveError::Corrupt(
+                    "extraction failed unexpectedly".into(),
+                ))
+            });
+            let _ = thread.queue(move |mut object| {
+                if generation.load(Ordering::SeqCst) != token {
+                    return; // user moved to another archive meanwhile
                 }
-                Err(error) => object.as_mut().note_extract(error.to_string(), "error"),
+                match result {
+                    Ok(extracted) => {
+                        let path = cxx_qt_lib::QString::from(extracted.to_string_lossy().as_ref());
+                        if is_archive {
+                            object.as_mut().request_open_archive(path);
+                        } else if is_image {
+                            object.as_mut().request_open_image(path);
+                        } else {
+                            object.as_mut().request_open_file(path);
+                        }
+                    }
+                    Err(error) => object.as_mut().note_extract(error.to_string(), "error"),
+                }
             });
         });
     }
@@ -92,24 +107,38 @@ impl ArchiveModel {
             return;
         }
         let password = self.password.clone();
+        let generation = self.generation.clone();
+        let token = generation.load(Ordering::SeqCst);
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let result = aperture_core::archive::extract_entries_to(
-                &archive,
-                &entries,
-                &destination,
-                password.as_deref(),
-            );
-            let _ = thread.queue(move |mut object| match result {
-                Ok(paths) => object.as_mut().note_extract(
-                    format!(
-                        "Extracted {} item(s) to {}",
-                        paths.len(),
-                        destination.display()
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                aperture_core::archive::extract_entries_to(
+                    &archive,
+                    &entries,
+                    &destination,
+                    password.as_deref(),
+                )
+            }))
+            .unwrap_or_else(|_| {
+                Err(aperture_core::error::ArchiveError::Corrupt(
+                    "extraction failed unexpectedly".into(),
+                ))
+            });
+            let _ = thread.queue(move |mut object| {
+                if generation.load(Ordering::SeqCst) != token {
+                    return;
+                }
+                match result {
+                    Ok(paths) => object.as_mut().note_extract(
+                        format!(
+                            "Extracted {} item(s) to {}",
+                            paths.len(),
+                            destination.display()
+                        ),
+                        "info",
                     ),
-                    "info",
-                ),
-                Err(error) => object.as_mut().note_extract(error.to_string(), "error"),
+                    Err(error) => object.as_mut().note_extract(error.to_string(), "error"),
+                }
             });
         });
     }
@@ -125,37 +154,51 @@ impl ArchiveModel {
     }
 
     fn extract_archive(mut self: Pin<&mut Self>, path: PathBuf, browser_feedback: bool) {
-        if path.as_os_str().is_empty() {
-            return;
+        if path.as_os_str().is_empty() || self.extracting {
+            return; // single-flight: UI state alone is not a guard
         }
         let password = self.password.clone();
+        let generation = self.generation.clone();
+        let token = generation.load(Ordering::SeqCst);
         self.as_mut().set_extracting(true);
         self.as_mut().set_message(cxx_qt_lib::QString::default());
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let destination = aperture_core::ops::default_extract_dir(&path);
-            let result = aperture_core::archive::extract(&path, &destination, password.as_deref())
-                .map(|report| (destination, report));
-            let _ = thread.queue(move |mut object| match result {
-                Ok((destination, report)) => {
-                    object.as_mut().set_extracting(false);
-                    let message = format!("{} → {}", report.summary(), destination.display());
-                    object.as_mut().note_extract(message.clone(), "info");
-                    if browser_feedback {
-                        object.as_mut().extract_here_finished(
-                            cxx_qt_lib::QString::from(message.clone()),
-                            cxx_qt_lib::QString::from("info"),
-                        );
-                    }
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let destination = aperture_core::ops::default_extract_dir(&path);
+                aperture_core::archive::extract(&path, &destination, password.as_deref())
+                    .map(|report| (destination, report))
+            }))
+            .unwrap_or_else(|_| {
+                Err(aperture_core::error::ArchiveError::Corrupt(
+                    "extraction failed unexpectedly".into(),
+                ))
+            });
+            let _ = thread.queue(move |mut object| {
+                if generation.load(Ordering::SeqCst) != token {
+                    return; // stale: extraction state belongs to current archive
                 }
-                Err(error) => {
-                    object.as_mut().set_extracting(false);
-                    object.as_mut().note_extract(error.to_string(), "error");
-                    if browser_feedback {
-                        object.as_mut().extract_here_finished(
-                            cxx_qt_lib::QString::from(error.to_string()),
-                            cxx_qt_lib::QString::from("error"),
-                        );
+                match result {
+                    Ok((destination, report)) => {
+                        object.as_mut().set_extracting(false);
+                        let message = format!("{} → {}", report.summary(), destination.display());
+                        object.as_mut().note_extract(message.clone(), "info");
+                        if browser_feedback {
+                            object.as_mut().extract_here_finished(
+                                cxx_qt_lib::QString::from(message.clone()),
+                                cxx_qt_lib::QString::from("info"),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        object.as_mut().set_extracting(false);
+                        object.as_mut().note_extract(error.to_string(), "error");
+                        if browser_feedback {
+                            object.as_mut().extract_here_finished(
+                                cxx_qt_lib::QString::from(error.to_string()),
+                                cxx_qt_lib::QString::from("error"),
+                            );
+                        }
                     }
                 }
             });

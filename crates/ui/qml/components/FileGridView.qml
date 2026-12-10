@@ -117,19 +117,19 @@ ListView {
         root.snapping = false;
     }
 
-    Keys.onUpPressed: {
+    Keys.onUpPressed: function(event) {
         move(-columnCount);
         event.accepted = true;
     }
-    Keys.onDownPressed: {
+    Keys.onDownPressed: function(event) {
         move(columnCount);
         event.accepted = true;
     }
-    Keys.onLeftPressed: {
+    Keys.onLeftPressed: function(event) {
         move(-1);
         event.accepted = true;
     }
-    Keys.onRightPressed: {
+    Keys.onRightPressed: function(event) {
         move(1);
         event.accepted = true;
     }

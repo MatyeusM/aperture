@@ -58,6 +58,7 @@ dependencies = [
  "dirs",
  "flate2",
  "imagesize",
+ "libc",
  "mime_guess",
  "natord",
  "notify",

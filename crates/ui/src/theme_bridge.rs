@@ -226,14 +226,29 @@ impl qobject::ThemeBridge {
     /// Re-read the theme file on a worker, then update every token on the Qt
     /// thread.
     pub fn reload(self: Pin<&mut Self>) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static RELOAD_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = RELOAD_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            if let Ok(Some(theme)) = Theme::load()
-                && let Ok(mut guard) = runtime::theme().lock()
-            {
-                *guard = theme;
+            match Theme::load() {
+                Ok(Some(theme)) => {
+                    // Only the latest reload may replace the live theme;
+                    // an older slow load must not overwrite a newer one.
+                    if seq == RELOAD_SEQ.load(Ordering::SeqCst)
+                        && let Ok(mut guard) = runtime::theme().lock()
+                    {
+                        *guard = theme;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("Aperture: {error}; keeping the current theme");
+                }
             }
-            let _ = thread.queue(|mut object| object.as_mut().apply_snapshot());
+            if seq == RELOAD_SEQ.load(Ordering::SeqCst) {
+                let _ = thread.queue(|mut object| object.as_mut().apply_snapshot());
+            }
         });
     }
 
@@ -244,11 +259,13 @@ impl qobject::ThemeBridge {
             2 => ThemeMode::Light,
             _ => ThemeMode::System,
         };
-        let snapshot = if let Ok(mut settings) = runtime::settings().lock() {
+        let snapshot = {
+            let mut settings = runtime::settings()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             settings.theme = theme_mode;
+            runtime::bump_settings_version();
             settings.clone()
-        } else {
-            return;
         };
         runtime::save_settings(snapshot);
         self.as_mut().apply_snapshot();

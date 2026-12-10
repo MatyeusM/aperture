@@ -21,11 +21,29 @@ impl AppController {
     }
 
     pub fn cancel_load(mut self: Pin<&mut Self>) {
+        let old = self.visible.len() as i32;
+        if old > 0 {
+            unsafe {
+                self.as_mut()
+                    .begin_remove_rows(&cxx_qt_lib::QModelIndex::default(), 0, old - 1);
+            }
+        }
         {
             let mut rust = self.as_mut().rust_mut();
             rust.generation.fetch_add(1, Ordering::SeqCst);
             rust.watcher = None;
+            // Do not leave the previous directory's rows displayed under
+            // the new path: path/breadcrumbs and rows must agree.
+            rust.entries.clear();
+            rust.visible.clear();
+            rust.selection_paths.clear();
         }
+        if old > 0 {
+            unsafe {
+                self.as_mut().end_remove_rows();
+            }
+        }
+        self.as_mut().set_visible_count(0);
         self.as_mut().set_loading(false);
         self.as_mut()
             .set_summary(QString::from("Loading cancelled"));
@@ -51,22 +69,52 @@ impl AppController {
             (token, options, can_back, can_forward, can_up)
         };
 
-        // Watch only the current directory. A new navigation replaces the old
-        // watcher; stale events are discarded by the generation check.
-        let watch_thread = thread.clone();
-        let watch_generation = generation.clone();
-        let watcher = aperture_core::watch::FolderWatcher::start(&path, move || {
-            let worker = watch_thread.clone();
-            let watched = watch_generation.clone();
-            let _ = worker.queue(move |mut object| {
-                if watched.load(Ordering::SeqCst) != token {
-                    return;
+        // Watch only the current directory. Watcher registration is a
+        // filesystem syscall on the navigated path (it can stall on a
+        // dead mount), so it must not run on the Qt thread before the
+        // loading state below is even published: create it on a worker,
+        // retry briefly while this navigation is still current (the
+        // folder may be created externally moments later), and install
+        // it only if no newer navigation superseded this one.
+        {
+            let watch_thread = thread.clone();
+            let watch_generation = generation.clone();
+            let watch_path = path.clone();
+            std::thread::spawn(move || {
+                let mut watcher = None;
+                for _attempt in 0..80 {
+                    if watch_generation.load(Ordering::SeqCst) != token {
+                        return;
+                    }
+                    let callback_thread = watch_thread.clone();
+                    let callback_generation = watch_generation.clone();
+                    match aperture_core::watch::FolderWatcher::start(&watch_path, move || {
+                        let worker = callback_thread.clone();
+                        let watched = callback_generation.clone();
+                        let _ = worker.queue(move |mut object| {
+                            if watched.load(Ordering::SeqCst) != token {
+                                return;
+                            }
+                            object.as_mut().quiet_reload();
+                        });
+                    }) {
+                        Ok(started) => {
+                            watcher = Some(started);
+                            break;
+                        }
+                        Err(_) => std::thread::sleep(Duration::from_millis(25)),
+                    }
                 }
-                object.as_mut().quiet_reload();
+                if let Some(started) = watcher {
+                    let _ = watch_thread.queue(move |mut object| {
+                        if watch_generation.load(Ordering::SeqCst) != token {
+                            return; // superseded; dropping stops it
+                        }
+                        object.as_mut().rust_mut().watcher = Some(started);
+                    });
+                }
             });
-        })
-        .ok();
-        self.as_mut().rust_mut().watcher = watcher;
+        }
 
         // Keep the current rows until the first batch of the new directory
         // arrives. `apply_batch` removes them in one go, so the view does not
@@ -100,8 +148,11 @@ impl AppController {
         if let Some(listing) = &cached {
             self.as_mut().apply_batch(
                 listing.entries.clone(),
-                listing.hidden_count,
-                listing.total_size,
+                crate::app_model::BatchCounts {
+                    hidden: listing.hidden_count,
+                    total: listing.total_size,
+                    errors: 0,
+                },
                 true,
                 options.sort,
                 options.ascending,
@@ -113,124 +164,158 @@ impl AppController {
         let sort = options.sort;
         let ascending = options.ascending;
         let cached_entries = cached.as_ref().map(|listing| listing.entries.clone());
+        let panic_thread = thread.clone();
+        let panic_generation = generation.clone();
         std::thread::spawn(move || {
-            let mut scanner = match DirectoryScanner::open(&path, &options) {
-                Ok(scanner) => scanner,
-                Err(error) => {
-                    let message = error.to_string();
-                    let _ = thread.queue(move |mut object| {
-                        if generation.load(Ordering::SeqCst) != token {
+            // Contain any worker panic so it cannot strand the loading
+            // state forever without its queued completion.
+            let scan_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut scanner = match DirectoryScanner::open(&path, &options) {
+                    Ok(scanner) => scanner,
+                    Err(error) => {
+                        let message = error.to_string();
+                        let _ = thread.queue(move |mut object| {
+                            if generation.load(Ordering::SeqCst) != token {
+                                return;
+                            }
+                            object.as_mut().set_loading(false);
+                            object.as_mut().set_error(QString::from(&message));
+                        });
+                        return;
+                    }
+                };
+
+                let started = Instant::now();
+                let mut pending = Vec::new();
+                let mut all_entries = Vec::new();
+                let mut flushed = false;
+
+                loop {
+                    if generation.load(Ordering::SeqCst) != token {
+                        return;
+                    }
+                    let batch = scanner.next_batch(128);
+                    all_entries.extend(batch.entries.iter().cloned());
+
+                    if !flushed {
+                        pending.extend(batch.entries);
+                        // Cap the initial buffer so a large, fast directory still
+                        // streams in chunks instead of one huge model insertion.
+                        let ready = batch.done
+                            || pending.len() >= 256
+                            || started.elapsed() >= Duration::from_millis(120);
+                        if !ready {
+                            continue;
+                        }
+                        if batch.done {
+                            sort_entries(&mut pending, sort, ascending);
+                        }
+                        let entries = std::mem::take(&mut pending);
+                        let hidden = batch.hidden_count;
+                        let total = batch.total_size;
+                        let errors = batch.errors;
+                        let done = batch.done;
+                        if done
+                            && cached_entries.as_ref().is_some_and(|cached| {
+                                aperture_core::listing::same_listing(cached, &all_entries)
+                            })
+                        {
+                            let worker = thread.clone();
+                            let stale = generation.clone();
+                            let _ = worker.queue(move |mut object| {
+                                if stale.load(Ordering::SeqCst) != token {
+                                    return;
+                                }
+                                object.as_mut().set_hidden_count(hidden as i32);
+                                object.as_mut().set_loading(false);
+                            });
                             return;
                         }
-                        object.as_mut().set_loading(false);
-                        object.as_mut().set_error(QString::from(&message));
-                    });
-                    return;
-                }
-            };
-
-            let started = Instant::now();
-            let mut pending = Vec::new();
-            let mut all_entries = Vec::new();
-            let mut flushed = false;
-
-            loop {
-                if generation.load(Ordering::SeqCst) != token {
-                    return;
-                }
-                let batch = scanner.next_batch(128);
-                all_entries.extend(batch.entries.iter().cloned());
-
-                if !flushed {
-                    pending.extend(batch.entries);
-                    // Cap the initial buffer so a large, fast directory still
-                    // streams in chunks instead of one huge model insertion.
-                    let ready = batch.done
-                        || pending.len() >= 256
-                        || started.elapsed() >= Duration::from_millis(120);
-                    if !ready {
-                        continue;
-                    }
-                    if batch.done {
-                        sort_entries(&mut pending, sort, ascending);
-                    }
-                    let entries = std::mem::take(&mut pending);
-                    let hidden = batch.hidden_count;
-                    let total = batch.total_size;
-                    let done = batch.done;
-                    if done
-                        && cached_entries.as_ref().is_some_and(|cached| {
-                            aperture_core::listing::same_listing(cached, &all_entries)
-                        })
-                    {
                         let worker = thread.clone();
                         let stale = generation.clone();
-                        let _ = worker.queue(move |mut object| {
-                            if stale.load(Ordering::SeqCst) != token {
-                                return;
-                            }
-                            object.as_mut().set_loading(false);
-                        });
-                        return;
-                    }
-                    let worker = thread.clone();
-                    let stale = generation.clone();
-                    if worker
-                        .queue(move |mut object| {
-                            if stale.load(Ordering::SeqCst) != token {
-                                return;
-                            }
-                            object
-                                .as_mut()
-                                .apply_batch(entries, hidden, total, done, sort, ascending);
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                    flushed = true;
-                    if done {
-                        return;
-                    }
-                } else {
-                    let entries = batch.entries;
-                    let hidden = batch.hidden_count;
-                    let total = batch.total_size;
-                    let done = batch.done;
-                    if done
-                        && cached_entries.as_ref().is_some_and(|cached| {
-                            aperture_core::listing::same_listing(cached, &all_entries)
-                        })
-                    {
+                        if worker
+                            .queue(move |mut object| {
+                                if stale.load(Ordering::SeqCst) != token {
+                                    return;
+                                }
+                                object.as_mut().apply_batch(
+                                    entries,
+                                    crate::app_model::BatchCounts {
+                                        hidden,
+                                        total,
+                                        errors,
+                                    },
+                                    done,
+                                    sort,
+                                    ascending,
+                                );
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        flushed = true;
+                        if done {
+                            return;
+                        }
+                    } else {
+                        let entries = batch.entries;
+                        let hidden = batch.hidden_count;
+                        let total = batch.total_size;
+                        let errors = batch.errors;
+                        let done = batch.done;
+                        if done
+                            && cached_entries.as_ref().is_some_and(|cached| {
+                                aperture_core::listing::same_listing(cached, &all_entries)
+                            })
+                        {
+                            let worker = thread.clone();
+                            let stale = generation.clone();
+                            let _ = worker.queue(move |mut object| {
+                                if stale.load(Ordering::SeqCst) != token {
+                                    return;
+                                }
+                                object.as_mut().set_hidden_count(hidden as i32);
+                                object.as_mut().set_loading(false);
+                            });
+                            return;
+                        }
                         let worker = thread.clone();
                         let stale = generation.clone();
-                        let _ = worker.queue(move |mut object| {
-                            if stale.load(Ordering::SeqCst) != token {
-                                return;
-                            }
-                            object.as_mut().set_loading(false);
-                        });
-                        return;
-                    }
-                    let worker = thread.clone();
-                    let stale = generation.clone();
-                    if worker
-                        .queue(move |mut object| {
-                            if stale.load(Ordering::SeqCst) != token {
-                                return;
-                            }
-                            object
-                                .as_mut()
-                                .apply_batch(entries, hidden, total, done, sort, ascending);
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                    if done {
-                        return;
+                        if worker
+                            .queue(move |mut object| {
+                                if stale.load(Ordering::SeqCst) != token {
+                                    return;
+                                }
+                                object.as_mut().apply_batch(
+                                    entries,
+                                    crate::app_model::BatchCounts {
+                                        hidden,
+                                        total,
+                                        errors,
+                                    },
+                                    done,
+                                    sort,
+                                    ascending,
+                                );
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        if done {
+                            return;
+                        }
                     }
                 }
+            }));
+            if scan_result.is_err() && panic_generation.load(Ordering::SeqCst) == token {
+                let _ = panic_thread.queue(move |mut object| {
+                    object.as_mut().set_loading(false);
+                    object
+                        .as_mut()
+                        .set_error(QString::from("The folder could not be read"));
+                });
             }
         });
     }

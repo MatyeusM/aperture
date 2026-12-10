@@ -7,11 +7,17 @@
 fn main() {
     let system = aperture_core::system::detect();
     let settings = aperture_core::Settings::load(&system);
-    let theme = aperture_core::Theme::load()
-        .ok()
-        .flatten()
-        .unwrap_or_else(aperture_core::Theme::builtin);
+    let theme = match aperture_core::Theme::load() {
+        Ok(theme) => theme.unwrap_or_else(aperture_core::Theme::builtin),
+        Err(error) => {
+            // A malformed theme.toml keeps the built-in theme (there is
+            // no last-good theme yet at first load) but must be reported,
+            // not silently swallowed.
+            eprintln!("Aperture: {error}; using the built-in theme");
+            aperture_core::Theme::builtin()
+        }
+    };
 
     aperture_ui::runtime::init(system, settings, theme);
-    aperture_ui::run();
+    std::process::exit(aperture_ui::run());
 }

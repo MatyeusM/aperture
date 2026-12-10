@@ -51,11 +51,9 @@ pub fn sort_entries(entries: &mut [FileEntry], key: SortKey, ascending: bool) {
             SortKey::Name => compare_names(&a.name, &b.name),
             SortKey::Size => a.size.cmp(&b.size),
             SortKey::Modified => a.modified.cmp(&b.modified),
-            SortKey::Kind => a
-                .kind
-                .label()
-                .cmp(b.kind.label())
-                .then_with(|| compare_names(&a.name, &b.name)),
+            // Name tie-break stays outside the reversal below, so descending
+            // sorts order equal groups by ascending name for every key.
+            SortKey::Kind => a.kind.label().cmp(b.kind.label()),
         };
 
         let primary = if ascending {

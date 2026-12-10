@@ -21,6 +21,35 @@ pub use path::{safe_join, safe_relative_path, sanitize_display_name};
 
 use crate::error::ArchiveError;
 
+/// Hard limits applied to every backend's declared metadata before any
+/// bytes are written. Without them a few-hundred-byte `.tar.zst` or `.7z`
+/// can expand to hundreds of gigabytes (or a listing to millions of
+/// entries) with no cancellation path.
+pub(crate) const MAX_ENTRIES: usize = 100_000;
+pub(crate) const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+pub(crate) const MAX_SYMLINK_TARGET_BYTES: u64 = 4096;
+
+/// Reject a listing whose declared entry count or total size exceeds the
+/// safety budgets. Called by every backend's `list` and by extraction
+/// pre-passes over declared sizes.
+pub(crate) fn enforce_limits(entries: &[ArchiveEntry]) -> Result<(), ArchiveError> {
+    if entries.len() > MAX_ENTRIES {
+        return Err(ArchiveError::Corrupt(format!(
+            "archive has more than {MAX_ENTRIES} entries"
+        )));
+    }
+    let total: u64 = entries.iter().fold(0u64, |total, entry| {
+        total.saturating_add(if entry.is_dir { 0 } else { entry.size })
+    });
+    if total > MAX_TOTAL_BYTES {
+        return Err(ArchiveError::Corrupt(format!(
+            "archive expands to more than {} bytes",
+            MAX_TOTAL_BYTES
+        )));
+    }
+    Ok(())
+}
+
 /// A supported archive container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -377,6 +406,38 @@ pub fn detect(path: &Path) -> Option<ArchiveFormat> {
     ArchiveFormat::from_path(path)
 }
 
+/// Format for *opening* an archive: magic bytes win over the extension,
+/// so a ZIP renamed `.rar` goes to the native ZIP handler (with its
+/// symlink defenses) instead of an external content-sniffing tool, and a
+/// renamed payload cannot smuggle a different parser past the listing
+/// the UI showed. Falls back to the extension when no magic matches.
+/// Only used on explicit open/extract paths — never during listing
+/// classification, where opening every file would be wrong.
+fn detect_for_open(path: &Path) -> Option<ArchiveFormat> {
+    sniff_format(path).or_else(|| detect(path))
+}
+
+fn sniff_format(path: &Path) -> Option<ArchiveFormat> {
+    use std::io::Read;
+    let mut head = [0u8; 512];
+    let read = fs::File::open(path).ok()?.read(&mut head).ok()?;
+    let head = &head[..read];
+    Some(match head {
+        [0x50, 0x4B, 0x03, 0x04, ..]
+        | [0x50, 0x4B, 0x05, 0x06, ..]
+        | [0x50, 0x4B, 0x07, 0x08, ..] => ArchiveFormat::Zip,
+        [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, ..] => ArchiveFormat::SevenZ,
+        [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00, ..]
+        | [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00, ..] => ArchiveFormat::Rar,
+        [0x1F, 0x8B, ..] => ArchiveFormat::TarGz,
+        [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, ..] => ArchiveFormat::TarXz,
+        [0x42, 0x5A, 0x68, ..] => ArchiveFormat::TarBz2,
+        [0x28, 0xB5, 0x2F, 0xFD, ..] => ArchiveFormat::TarZst,
+        _ if head.len() >= 262 && &head[257..262] == b"ustar" => ArchiveFormat::Tar,
+        _ => return None,
+    })
+}
+
 pub fn is_archive(path: &Path) -> bool {
     detect(path).is_some()
 }
@@ -386,7 +447,7 @@ pub fn is_archive(path: &Path) -> bool {
 /// A password is only needed for archives with encrypted headers (7z/RAR) or
 /// to inspect encrypted entries; ZIP listings work without one.
 pub fn list(path: &Path, password: Option<&str>) -> Result<ArchiveInfo, ArchiveError> {
-    let format = detect(path).ok_or_else(|| unsupported(path))?;
+    let format = detect_for_open(path).ok_or_else(|| unsupported(path))?;
     if !path.is_file() {
         return Err(ArchiveError::io(
             path,
@@ -403,15 +464,138 @@ pub fn list(path: &Path, password: Option<&str>) -> Result<ArchiveInfo, ArchiveE
     }
 }
 
-/// Extract every safe entry into `destination`, creating it when needed.
-fn archive_cache_dir(archive: &Path) -> PathBuf {
+/// Cache key includes the archive's content identity — path, size,
+/// modification time, and inode — plus whether a password was supplied.
+/// Keying by path alone served stale files after the archive at that
+/// path was replaced, and served previously decrypted plaintext to a
+/// later open that never provided the password.
+fn archive_cache_dir(archive: &Path, password: Option<&str>) -> PathBuf {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
+
     let mut hasher = DefaultHasher::new();
     archive.hash(&mut hasher);
+    password
+        .is_some_and(|password| !password.is_empty())
+        .hash(&mut hasher);
+    if let Ok(metadata) = fs::metadata(archive) {
+        metadata.len().hash(&mut hasher);
+        metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos())
+            .hash(&mut hasher);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            metadata.dev().hash(&mut hasher);
+            metadata.ino().hash(&mut hasher);
+        }
+    }
     dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join(format!("aperture/archive-{:016x}", hasher.finish()))
+}
+
+fn cache_marker(directory: &Path) -> PathBuf {
+    directory.join(".aperture-complete")
+}
+
+/// One extraction lock per cache directory, so concurrent opens of the
+/// same archive cannot interleave writes into the same cached files.
+fn cache_lock(directory: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = locks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .entry(directory.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+/// Extract the whole archive into the cache directory unless a previous
+/// *successful* extraction is already there. The marker is written only
+/// after `extract` returns Ok, so a partial tree is never served as
+/// complete. Blocking; worker threads only.
+fn ensure_extracted(
+    archive: &Path,
+    directory: &Path,
+    password: Option<&str>,
+) -> Result<(), ArchiveError> {
+    let lock = cache_lock(directory);
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let marker = cache_marker(directory);
+    if marker.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(directory).map_err(|error| ArchiveError::io(directory, error))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
+    }
+    extract(archive, directory, password)?;
+    fs::write(&marker, b"").map_err(|error| ArchiveError::io(&marker, error))?;
+    prune_old_caches(directory);
+    Ok(())
+}
+
+/// Best-effort bound on cache growth: content-keyed directories are
+/// never reused after the archive changes, so without pruning they
+/// accumulate forever. Only *complete* caches older than 30 days are
+/// removed (an in-progress extraction has no marker yet), and removing
+/// one merely forces a re-extract if it is opened again.
+fn prune_old_caches(current: &Path) {
+    let Some(parent) = current.parent() else {
+        return;
+    };
+    let Some(cutoff) = SystemTime::now().checked_sub(Duration::from_secs(30 * 24 * 3600)) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == current
+            || !path.is_dir()
+            || !entry.file_name().to_string_lossy().starts_with("archive-")
+            || !path.join(".aperture-complete").exists()
+        {
+            continue;
+        }
+        if entry
+            .metadata()
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .is_some_and(|modified| modified < cutoff)
+        {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// Resolve a cached entry and prove it really lives inside the cache
+/// directory — a planted symlink component must not let a lookup read
+/// outside files.
+fn cached_entry(directory: &Path, relative: &Path) -> Result<PathBuf, ArchiveError> {
+    let target = directory.join(relative);
+    let canonical_dir =
+        fs::canonicalize(directory).map_err(|error| ArchiveError::io(directory, error))?;
+    let canonical_target = fs::canonicalize(&target).map_err(|_| {
+        ArchiveError::message(format!(
+            "Entry not found in archive: {}",
+            relative.display()
+        ))
+    })?;
+    if !canonical_target.starts_with(&canonical_dir) {
+        return Err(ArchiveError::UnsafePath(relative.display().to_string()));
+    }
+    Ok(target)
 }
 
 /// Extract one entry into a private cache directory and return its path.
@@ -428,17 +612,9 @@ pub fn extract_temporary(
         return Err(ArchiveError::UnsafePath(entry_path.into()));
     }
 
-    let directory = archive_cache_dir(archive);
-    let target = directory.join(&relative);
-    if !target.exists() {
-        extract(archive, &directory, password)?;
-    }
-    if !target.exists() {
-        return Err(ArchiveError::message(format!(
-            "Entry not found in archive: {entry_path}"
-        )));
-    }
-    Ok(target)
+    let directory = archive_cache_dir(archive, password);
+    ensure_extracted(archive, &directory, password)?;
+    cached_entry(&directory, &relative)
 }
 
 /// Copy selected entries out of an archive into a destination directory.
@@ -451,25 +627,19 @@ pub fn extract_entries_to(
     destination: &Path,
     password: Option<&str>,
 ) -> Result<Vec<PathBuf>, ArchiveError> {
-    let directory = archive_cache_dir(archive);
+    let directory = archive_cache_dir(archive, password);
+    ensure_extracted(archive, &directory, password)?;
     let mut sources = Vec::new();
     for raw in entries {
         let relative = safe_relative_path(raw)?;
         if relative.as_os_str().is_empty() {
             continue;
         }
-        let source = directory.join(&relative);
-        if !source.exists() {
-            extract(archive, &directory, password)?;
-            break;
-        }
-    }
-    for raw in entries {
-        let relative = safe_relative_path(raw)?;
-        if relative.as_os_str().is_empty() {
-            continue;
-        }
-        let source = directory.join(&relative);
+        // `is_file` follows symlinks; a cached symlink entry points inside
+        // the cache (validated at extraction) and transfer recreates the
+        // link at the destination, which is the faithful copy.
+        let source = cached_entry(&directory, &relative)
+            .map_err(|_| ArchiveError::message(format!("Entry not found in archive: {raw}")))?;
         if !source.is_file() {
             return Err(ArchiveError::message(format!(
                 "Entry not found in archive: {raw}"
@@ -489,7 +659,13 @@ pub fn extract(
     destination: &Path,
     password: Option<&str>,
 ) -> Result<ExtractReport, ArchiveError> {
-    let format = detect(path).ok_or_else(|| unsupported(path))?;
+    let format = detect_for_open(path).ok_or_else(|| unsupported(path))?;
+    if !path.is_file() {
+        return Err(ArchiveError::io(
+            path,
+            std::io::Error::new(std::io::ErrorKind::NotFound, "archive not found"),
+        ));
+    }
 
     fs::create_dir_all(destination).map_err(|error| ArchiveError::io(destination, error))?;
     if !destination.is_dir() {

@@ -66,8 +66,13 @@ pub fn detect_with<F>(get: F) -> SystemInfo
 where
     F: Fn(&str) -> Option<String>,
 {
-    let desktop = get("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let desktop = get("XDG_CURRENT_DESKTOP")
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default();
     let desktop_lower = desktop.to_ascii_lowercase();
+    // Empty-but-present variables (launchers sometimes export
+    // `WAYLAND_DISPLAY=`) must not count as presence.
+    let present = |key: &str| get(key).is_some_and(|value| !value.trim().is_empty());
     let desktop_label = desktop
         .split(':')
         .next()
@@ -76,11 +81,12 @@ where
         .to_string();
 
     let session_type = get("XDG_SESSION_TYPE")
-        .map(|value| value.to_ascii_lowercase())
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
         .or_else(|| {
-            if get("WAYLAND_DISPLAY").is_some() {
+            if present("WAYLAND_DISPLAY") {
                 Some("wayland".into())
-            } else if get("DISPLAY").is_some() {
+            } else if present("DISPLAY") {
                 Some("x11".into())
             } else {
                 None
@@ -88,11 +94,11 @@ where
         })
         .unwrap_or_else(|| "unknown".into());
 
-    let compositor = if get("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+    let compositor = if present("HYPRLAND_INSTANCE_SIGNATURE") {
         "hyprland".to_string()
-    } else if get("SWAYSOCK").is_some() {
+    } else if present("SWAYSOCK") {
         "sway".to_string()
-    } else if get("NIRI_SOCKET").is_some() {
+    } else if present("NIRI_SOCKET") {
         "niri".to_string()
     } else if desktop_lower.contains("kde") || desktop_lower.contains("plasma") {
         "kwin".to_string()
@@ -125,6 +131,8 @@ where
             | "herbstluftwm"
             | "spectrwm"
             | "leftwm"
+            | "dwl"
+            | "cage"
     ) || [
         "hyprland",
         "sway",
@@ -140,6 +148,8 @@ where
         "spectrwm",
         "leftwm",
         "miracle-wm",
+        "dwl",
+        "cage",
     ]
     .iter()
     .any(|name| desktop_lower.contains(name));
@@ -148,7 +158,10 @@ where
     // safer to omit ~/Desktop than to show a folder that no compositor manages.
     let has_desktop = !is_tiling && !desktop.trim().is_empty();
 
-    let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    // No home directory is a broken-account edge case. Falling back to
+    // "." would silently make "Home" the launch directory (possibly a
+    // project or temp dir); the filesystem root is at least predictable.
+    let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
     let config_dir = dirs::config_dir().unwrap_or_else(|| home_dir.join(".config"));
     let data_dir = dirs::data_dir().unwrap_or_else(|| home_dir.join(".local/share"));
     let desktop_dir = dirs::desktop_dir();

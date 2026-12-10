@@ -34,13 +34,15 @@ impl ArchiveModel {
         let unsafe_count = info.unsafe_entries().len() as i32;
         let count = listing.entries.len() as i32;
 
+        unsafe {
+            self.as_mut().begin_reset_model();
+        }
         {
             let mut rust = self.as_mut().rust_mut();
             rust.info = Some(info);
             rust.listing = listing;
         }
         unsafe {
-            self.as_mut().begin_reset_model();
             self.as_mut().end_reset_model();
         }
         self.as_mut().set_archive_path(QString::from(&archive));
@@ -70,9 +72,11 @@ impl ArchiveModel {
         let can_go_up = !current.is_empty();
         let count = listing.entries.len() as i32;
 
-        self.as_mut().rust_mut().listing = listing;
         unsafe {
             self.as_mut().begin_reset_model();
+        }
+        self.as_mut().rust_mut().listing = listing;
+        unsafe {
             self.as_mut().end_reset_model();
         }
         self.as_mut().set_current_path(QString::from(&current));
