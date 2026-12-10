@@ -39,8 +39,9 @@ ListView {
 
     model: root.rowCount
     clip: true
-    focus: true
-    activeFocusOnTab: true
+    // No focus in tabs (decisions/0001): Main's shortcuts call move() etc.
+    focus: false
+    activeFocusOnTab: false
     reuseItems: true
     cacheBuffer: 0
     keyNavigationEnabled: false
@@ -65,7 +66,7 @@ ListView {
         id: snapAnim
         target: root
         property: "contentY"
-        duration: 110
+        duration: Theme.duration(110)
         easing.type: Easing.OutCubic
         onFinished: root.snapping = false
     }
@@ -87,11 +88,9 @@ ListView {
         snapAnim.restart();
     }
 
-    function move(delta) {
-        // Arrow keys follow the single selected item; with no selection or a
-        // multi-selection there is nothing unambiguous to move from.
+    function move(delta, extend) {
         var count = root.controller ? root.controller.visibleCount : 0;
-        if (!count || !root.selection || root.selection.count !== 1)
+        if (!count || !root.selection)
             return;
 
         var current = root.currentIndex;
@@ -104,12 +103,19 @@ ListView {
                 }
             }
         }
-        if (current < 0)
-            return;
+        // No selection yet (fresh folder) or a multi-selection: movement
+        // starts from the current row (or the first row) instead of being
+        // dead until exactly one item is mouse-selected.
+        if (current < 0 || current >= count)
+            current = 0;
 
         var next = Math.max(0, Math.min(count - 1, current + delta));
         root.currentIndex = next;
-        root.selection.setSingle(next, root.controller.rowPath(next));
+        var path = root.controller.rowPath(next);
+        if (extend)
+            root.selection.click(next, path, Qt.ShiftModifier);
+        else
+            root.selection.setSingle(next, path);
         root.snapTargetRow = Math.floor(next / root.columnCount);
         snapAnim.stop();
         root.positionViewAtIndex(root.snapTargetRow, ListView.Contain);
@@ -117,28 +123,22 @@ ListView {
         root.snapping = false;
     }
 
-    Keys.onUpPressed: function(event) {
-        move(-columnCount);
-        event.accepted = true;
+    function movePage(direction, extend) {
+        var rowsVisible = Math.max(1, Math.floor(root.height / root.minRowHeight) - 1);
+        move(direction * root.columnCount * rowsVisible, extend);
     }
-    Keys.onDownPressed: function(event) {
-        move(columnCount);
-        event.accepted = true;
+
+    function moveToEdge(first, extend) {
+        var count = root.controller ? root.controller.visibleCount : 0;
+        if (!count)
+            return;
+        var base = root.currentIndex < 0 ? 0 : root.currentIndex;
+        move((first ? 0 : count - 1) - base, extend);
     }
-    Keys.onLeftPressed: function(event) {
-        move(-1);
-        event.accepted = true;
-    }
-    Keys.onRightPressed: function(event) {
-        move(1);
-        event.accepted = true;
-    }
-    Keys.onPressed: function(event) {
-        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-            if (root.currentIndex >= 0 && root.controller)
-                root.controller.openRow(root.currentIndex);
-            event.accepted = true;
-        }
+
+    function openCurrent() {
+        if (root.currentIndex >= 0 && root.controller)
+            root.controller.openRow(root.currentIndex);
     }
 
     delegate: Row {
@@ -201,6 +201,7 @@ ListView {
                 font.pixelSize: Theme.fontBase
                 color: Theme.text
                 selectByMouse: true
+                activeFocusOnTab: false
                 horizontalAlignment: TextInput.AlignHCenter
                 Accessible.name: qsTr("New folder name")
                 property bool committing: false

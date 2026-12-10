@@ -50,6 +50,20 @@ QtObject {
         root.emitChanged();
     }
 
+    /// Retarget a selection entry after a rename so it does not go stale.
+    function renamePath(oldPath, newPath) {
+        if (!root.selected[oldPath] || !newPath)
+            return;
+        var next = {};
+        for (var key in root.selected)
+            next[key] = key === oldPath ? newPath : key;
+        root.selected = next;
+        root.order = root.order.map(function(path) {
+            return path === oldPath ? newPath : path;
+        });
+        root.emitChanged();
+    }
+
     function setSingle(row, path) {
         if (!path)
             return;

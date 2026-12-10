@@ -108,6 +108,9 @@ ApplicationWindow {
                 browser.deletePaths(paths);
             else
                 browser.trashPaths(paths);
+            // Selection is cleared only now that deletion was confirmed;
+            // cancelling the dialog leaves it intact.
+            browserPage.clearSelection();
         }
         onPasswordAccepted: function(text) { archive.submitPassword(text); }
         onEmptyTrashAccepted: {
@@ -143,17 +146,39 @@ ApplicationWindow {
     // of deleting a character, Delete could trash the selection
     // mid-rename, Ctrl+A/C/V would act on files instead of the text.
     function isTextEditing() {
-        if (browserPage.editingPath !== "" || browserPage.editingNewFolder)
-            return true;
-        var item = window.activeFocusItem;
-        while (item) {
-            if (item instanceof TextInput || item instanceof TextEdit)
-                return true;
-            if (item.echoMode !== undefined && item.text !== undefined)
-                return true; // TextField (incl. password echo modes)
-            item = item.parent;
+        // Explicit editor states only. Deriving this from focus
+        // introspection (activeFocusItem/instanceof walks) proved
+        // unreliable for TextField internals: it missed the path field
+        // while editing and stayed stuck after Escape hid it.
+        return browserPage.editingPath !== "" || browserPage.editingNewFolder
+            || browserPage.pathEditing || browserPage.filterEditing;
+    }
+
+    // Modal dialogs own the keyboard (decisions/0001 exception): tab
+    // shortcuts stand down while one is open.
+    function isDialogOpen() {
+        return dialogs.anyOpen;
+    }
+
+    function browserNavEnabled() {
+        return TabsModel.activeKind === "browser"
+            && !window.isTextEditing() && !window.isDialogOpen();
+    }
+
+    function goPlace(index) {
+        var id = PlacesModel.placeIdAt(index);
+        var path = PlacesModel.placePathAt(index);
+        if (path) {
+            if (id)
+                PlacesModel.recordUse(id);
+            browser.navigate(path);
         }
-        return false;
+    }
+
+    function goDevice(index) {
+        var path = DevicesModel.devicePathAt(index);
+        if (path)
+            browser.navigate(path);
     }
 
     function syncTab() {
@@ -165,11 +190,11 @@ ApplicationWindow {
             viewer.open(path);
     }
 
-    Shortcut { sequence: "Ctrl+Tab"; onActivated: TabsModel.next() }
-    Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: TabsModel.previous() }
+    Shortcut { sequence: "Ctrl+Tab"; enabled: !window.isDialogOpen(); onActivated: TabsModel.next() }
+    Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: !window.isDialogOpen(); onActivated: TabsModel.previous() }
     Shortcut {
         sequence: "Ctrl+W"
-        enabled: !window.isTextEditing()
+        enabled: !window.isTextEditing() && !window.isDialogOpen()
         onActivated: {
             if (TabsModel.activeKind === "browser")
                 window.close();
@@ -177,30 +202,30 @@ ApplicationWindow {
                 TabsModel.closeActive();
         }
     }
-    Shortcut { sequence: "Ctrl+L"; enabled: !window.isTextEditing(); onActivated: browserPage.focusPath() }
-    Shortcut { sequence: "Ctrl+F"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browserPage.toggleFilter() }
-    Shortcut { sequence: "Ctrl+Shift+S"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browserPage.showSortMenu() }
-    Shortcut { sequence: "Ctrl+H"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browser.toggleHidden() }
-    Shortcut { sequence: "Ctrl+1"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browser.chooseViewMode(0) }
-    Shortcut { sequence: "Ctrl+2"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browser.chooseViewMode(1) }
-    Shortcut { sequence: "Alt+Left"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browser.goBack() }
-    Shortcut { sequence: "Alt+Right"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browser.goForward() }
-    Shortcut { sequence: "Alt+Up"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browser.goUp() }
-    Shortcut { sequence: "Backspace"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browser.goUp() }
-    Shortcut { sequence: "Ctrl+Shift+N"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browserPage.startNewFolder() }
-    Shortcut { sequence: "Delete"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browserPage.trashSelection() }
-    Shortcut { sequence: "Shift+Delete"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browserPage.deleteSelection() }
-    Shortcut { sequence: "Ctrl+A"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browserPage.selectAll() }
-    Shortcut { sequence: "Ctrl+C"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browserPage.copySelection(false) }
-    Shortcut { sequence: "Ctrl+X"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browserPage.copySelection(true) }
-    Shortcut { sequence: "Ctrl+V"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browserPage.paste() }
-    Shortcut { sequence: "Ctrl+C"; enabled: TabsModel.activeKind === "image"; onActivated: viewer.copy() }
-    Shortcut { sequence: "Left"; enabled: TabsModel.activeKind === "image"; onActivated: viewer.previous() }
-    Shortcut { sequence: "Right"; enabled: TabsModel.activeKind === "image"; onActivated: viewer.next() }
-    Shortcut { sequence: "F2"; enabled: TabsModel.activeKind === "browser" && !window.isTextEditing(); onActivated: browserPage.startRename(browserPage.selectedPath) }
+    Shortcut { sequence: "Ctrl+L"; enabled: window.browserNavEnabled(); onActivated: browserPage.focusPath() }
+    Shortcut { sequence: "Ctrl+F"; enabled: window.browserNavEnabled(); onActivated: browserPage.toggleFilter() }
+    Shortcut { sequence: "Ctrl+Shift+S"; enabled: window.browserNavEnabled(); onActivated: browserPage.showSortMenu() }
+    Shortcut { sequence: "Ctrl+H"; enabled: window.browserNavEnabled(); onActivated: browser.toggleHidden() }
+    Shortcut { sequence: "Ctrl+1"; enabled: window.browserNavEnabled(); onActivated: browser.chooseViewMode(0) }
+    Shortcut { sequence: "Ctrl+2"; enabled: window.browserNavEnabled(); onActivated: browser.chooseViewMode(1) }
+    Shortcut { sequence: "Alt+Left"; enabled: window.browserNavEnabled(); onActivated: browser.goBack() }
+    Shortcut { sequence: "Alt+Right"; enabled: window.browserNavEnabled(); onActivated: browser.goForward() }
+    Shortcut { sequence: "Alt+Up"; enabled: window.browserNavEnabled(); onActivated: browser.goUp() }
+    Shortcut { sequence: "Backspace"; enabled: window.browserNavEnabled(); onActivated: browser.goUp() }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: window.browserNavEnabled(); onActivated: browserPage.startNewFolder() }
+    Shortcut { sequence: "Delete"; enabled: window.browserNavEnabled(); onActivated: browserPage.trashSelection() }
+    Shortcut { sequence: "Shift+Delete"; enabled: window.browserNavEnabled(); onActivated: browserPage.deleteSelection() }
+    Shortcut { sequence: "Ctrl+A"; enabled: window.browserNavEnabled(); onActivated: browserPage.selectAll() }
+    Shortcut { sequence: "Ctrl+C"; enabled: window.browserNavEnabled(); onActivated: browserPage.copySelection(false) }
+    Shortcut { sequence: "Ctrl+X"; enabled: window.browserNavEnabled(); onActivated: browserPage.copySelection(true) }
+    Shortcut { sequence: "Ctrl+V"; enabled: window.browserNavEnabled(); onActivated: browserPage.paste() }
+    Shortcut { sequence: "Ctrl+C"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewer.copy() }
+    Shortcut { sequence: "Left"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewer.previous() }
+    Shortcut { sequence: "Right"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewer.next() }
+    Shortcut { sequence: "F2"; enabled: window.browserNavEnabled(); onActivated: browserPage.startRename(browserPage.selectedPath) }
     Shortcut {
         sequence: "Escape"
-        enabled: !window.isTextEditing()
+        enabled: !window.isTextEditing() && !window.isDialogOpen()
         onActivated: {
             if (TabsModel.activeKind !== "browser")
                 TabsModel.closeActive();
@@ -208,5 +233,80 @@ ApplicationWindow {
                 browserPage.clearSelection();
         }
     }
-    Shortcut { sequence: "?"; enabled: !window.isTextEditing(); onActivated: dialogs.shortcuts() }
+    Shortcut { sequence: "?"; enabled: !window.isTextEditing() && !window.isDialogOpen(); onActivated: dialogs.shortcuts() }
+
+    // --- Mode-routed current-item navigation (decisions/0001) ----------
+    // No widget focus exists in tabs: these window shortcuts are the
+    // keyboard. They stand down while text is being edited or a modal
+    // dialog is open, and act on the active tab's current item.
+
+    // Browser: arrows move the caret, Shift extends, PgUp/PgDn page,
+    // Home/End jump, Enter/Space open, Menu/Shift+F10 is right-click,
+    // Ctrl+I is Properties of the current item.
+    Shortcut { sequence: "Up"; enabled: window.browserNavEnabled(); onActivated: browserPage.moveVertical(-1, false) }
+    Shortcut { sequence: "Down"; enabled: window.browserNavEnabled(); onActivated: browserPage.moveVertical(1, false) }
+    Shortcut { sequence: "Left"; enabled: window.browserNavEnabled(); onActivated: browserPage.moveHorizontal(-1, false) }
+    Shortcut { sequence: "Right"; enabled: window.browserNavEnabled(); onActivated: browserPage.moveHorizontal(1, false) }
+    Shortcut { sequence: "Shift+Up"; enabled: window.browserNavEnabled(); onActivated: browserPage.moveVertical(-1, true) }
+    Shortcut { sequence: "Shift+Down"; enabled: window.browserNavEnabled(); onActivated: browserPage.moveVertical(1, true) }
+    Shortcut { sequence: "Shift+Left"; enabled: window.browserNavEnabled(); onActivated: browserPage.moveHorizontal(-1, true) }
+    Shortcut { sequence: "Shift+Right"; enabled: window.browserNavEnabled(); onActivated: browserPage.moveHorizontal(1, true) }
+    Shortcut { sequence: "PgUp"; enabled: window.browserNavEnabled(); onActivated: browserPage.movePageCurrent(-1, false) }
+    Shortcut { sequence: "PgDown"; enabled: window.browserNavEnabled(); onActivated: browserPage.movePageCurrent(1, false) }
+    Shortcut { sequence: "Shift+PgUp"; enabled: window.browserNavEnabled(); onActivated: browserPage.movePageCurrent(-1, true) }
+    Shortcut { sequence: "Shift+PgDown"; enabled: window.browserNavEnabled(); onActivated: browserPage.movePageCurrent(1, true) }
+    Shortcut { sequence: "Home"; enabled: window.browserNavEnabled(); onActivated: browserPage.moveCurrentToEdge(true, false) }
+    Shortcut { sequence: "End"; enabled: window.browserNavEnabled(); onActivated: browserPage.moveCurrentToEdge(false, false) }
+    Shortcut { sequence: "Shift+Home"; enabled: window.browserNavEnabled(); onActivated: browserPage.moveCurrentToEdge(true, true) }
+    Shortcut { sequence: "Shift+End"; enabled: window.browserNavEnabled(); onActivated: browserPage.moveCurrentToEdge(false, true) }
+    Shortcut { sequence: "Return"; enabled: window.browserNavEnabled(); onActivated: browserPage.openCurrent() }
+    Shortcut { sequence: "Enter"; enabled: window.browserNavEnabled(); onActivated: browserPage.openCurrent() }
+    Shortcut { sequence: "Space"; enabled: window.browserNavEnabled(); onActivated: browserPage.openCurrent() }
+    Shortcut { sequence: "Menu"; enabled: window.browserNavEnabled(); onActivated: browserPage.openCurrentContextMenu() }
+    Shortcut { sequence: "Shift+F10"; enabled: window.browserNavEnabled(); onActivated: browserPage.openCurrentContextMenu() }
+    Shortcut { sequence: "Ctrl+I"; enabled: window.browserNavEnabled(); onActivated: browserPage.showCurrentProperties() }
+
+    // Sidebar by position (places are usage-ordered, so Alt+1..9 tracks
+    // the visible list). Typing a path (Ctrl+L) reaches anything else.
+    Shortcut { sequence: "Alt+1"; enabled: window.browserNavEnabled(); onActivated: window.goPlace(0) }
+    Shortcut { sequence: "Alt+2"; enabled: window.browserNavEnabled(); onActivated: window.goPlace(1) }
+    Shortcut { sequence: "Alt+3"; enabled: window.browserNavEnabled(); onActivated: window.goPlace(2) }
+    Shortcut { sequence: "Alt+4"; enabled: window.browserNavEnabled(); onActivated: window.goPlace(3) }
+    Shortcut { sequence: "Alt+5"; enabled: window.browserNavEnabled(); onActivated: window.goPlace(4) }
+    Shortcut { sequence: "Alt+6"; enabled: window.browserNavEnabled(); onActivated: window.goPlace(5) }
+    Shortcut { sequence: "Alt+7"; enabled: window.browserNavEnabled(); onActivated: window.goPlace(6) }
+    Shortcut { sequence: "Alt+8"; enabled: window.browserNavEnabled(); onActivated: window.goPlace(7) }
+    Shortcut { sequence: "Alt+9"; enabled: window.browserNavEnabled(); onActivated: window.goPlace(8) }
+    Shortcut { sequence: "Alt+Shift+1"; enabled: window.browserNavEnabled(); onActivated: window.goDevice(0) }
+    Shortcut { sequence: "Alt+Shift+2"; enabled: window.browserNavEnabled(); onActivated: window.goDevice(1) }
+    Shortcut { sequence: "Alt+Shift+3"; enabled: window.browserNavEnabled(); onActivated: window.goDevice(2) }
+    Shortcut { sequence: "Alt+Shift+4"; enabled: window.browserNavEnabled(); onActivated: window.goDevice(3) }
+    Shortcut { sequence: "Alt+Shift+5"; enabled: window.browserNavEnabled(); onActivated: window.goDevice(4) }
+    Shortcut { sequence: "Alt+Shift+6"; enabled: window.browserNavEnabled(); onActivated: window.goDevice(5) }
+    Shortcut { sequence: "Alt+Shift+7"; enabled: window.browserNavEnabled(); onActivated: window.goDevice(6) }
+    Shortcut { sequence: "Alt+Shift+8"; enabled: window.browserNavEnabled(); onActivated: window.goDevice(7) }
+    Shortcut { sequence: "Alt+Shift+9"; enabled: window.browserNavEnabled(); onActivated: window.goDevice(8) }
+
+    // Archive: arrows move the current entry, Enter opens, Backspace/Alt+Up
+    // go to the parent folder inside the archive.
+    Shortcut { sequence: "Up"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.moveCurrent(-1) }
+    Shortcut { sequence: "Down"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.moveCurrent(1) }
+    Shortcut { sequence: "PgUp"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.movePage(-1) }
+    Shortcut { sequence: "PgDown"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.movePage(1) }
+    Shortcut { sequence: "Home"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.moveToEdge(true) }
+    Shortcut { sequence: "End"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.moveToEdge(false) }
+    Shortcut { sequence: "Return"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.openCurrent() }
+    Shortcut { sequence: "Enter"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.openCurrent() }
+    Shortcut { sequence: "Backspace"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archive.goUp() }
+    Shortcut { sequence: "Alt+Up"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archive.goUp() }
+
+    // Image viewer: zoom keys and WASD pan (Left/Right/Ctrl+C are above).
+    Shortcut { sequence: "+"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.zoomIn() }
+    Shortcut { sequence: "="; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.zoomIn() }
+    Shortcut { sequence: "-"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.zoomOut() }
+    Shortcut { sequence: "0"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.fit() }
+    Shortcut { sequence: "W"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.panBy(0, -80) }
+    Shortcut { sequence: "A"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.panBy(-80, 0) }
+    Shortcut { sequence: "S"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.panBy(0, 80) }
+    Shortcut { sequence: "D"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.panBy(80, 0) }
 }

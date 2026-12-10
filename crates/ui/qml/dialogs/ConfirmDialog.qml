@@ -13,6 +13,10 @@ AppDialog {
 
     signal confirm()
 
+    // Safe default: destructive confirmations start on Cancel, so a
+    // stray Enter can never confirm deletion.
+    onOpened: cancelButton.forceActiveFocus()
+
     title: root.heading
     modal: true
     width: Math.min(460, (root.parent ? root.parent.width : 800) - 48)
@@ -48,11 +52,13 @@ AppDialog {
             Item { Layout.fillWidth: true }
 
             DialogButton {
+                id: cancelButton
                 text: qsTr("Cancel")
                 onClicked: root.reject()
             }
 
             DialogButton {
+                id: confirmButton
                 text: root.actionLabel
                 primary: true
                 danger: root.destructive

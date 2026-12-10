@@ -17,12 +17,17 @@ Button {
 
     palette.buttonText: root.primary ? Theme.accentText : Theme.text
 
+    // Dialogs keep visible focus (decisions/0001 exception): a 2 px ring
+    // inside the button edge. On filled primary buttons the ring uses the
+    // background color so it stays visible against the accent/danger fill.
     background: Rectangle {
         color: root.primary
             ? (root.danger ? Theme.danger : Theme.accent)
             : root.hovered ? Theme.surfaceRaised : "transparent"
-        border.width: root.primary ? 0 : 1
-        border.color: Theme.border
+        border.width: root.activeFocus ? 2 : (root.primary ? 0 : 1)
+        border.color: root.activeFocus
+            ? (root.primary ? Theme.background : Theme.focus)
+            : Theme.border
     }
 
     Accessible.name: root.text

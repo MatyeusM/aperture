@@ -73,8 +73,10 @@ Item {
 
                 Button {
                     text: qsTr("Extract")
+                    activeFocusOnTab: false
                     font.family: Theme.fontFamily
-                    enabled: root.model && !root.model.extracting
+                    enabled: root.model && !root.model.extracting && !root.model.loading
+                        && !root.model.error.length && root.model.count > 0
                     onClicked: root.model.extractAll()
                     background: Rectangle { color: Theme.accent }
                     palette.buttonText: Theme.accentText
@@ -111,7 +113,10 @@ Item {
                 anchors.fill: parent
                 model: root.model
                 clip: true
-                focus: true
+                // No focus in tabs (decisions/0001): Main shortcuts call
+                // moveCurrent()/openCurrent() on this page.
+                focus: false
+                activeFocusOnTab: false
                 currentIndex: -1
                 delegate: ItemDelegate {
                     id: entry
@@ -131,12 +136,20 @@ Item {
                     width: entries.width
                     height: 36
                     padding: 0
+                    activeFocusOnTab: false
 
                     Accessible.name: entry.name + ", " + entry.description
-                    Accessible.description: entry.encrypted ? qsTr("Encrypted") : entry.sizeLabel
+                    Accessible.description: !entry.safe ? qsTr("Unsafe entry")
+                        : entry.encrypted ? qsTr("Encrypted") : entry.sizeLabel
+
+                    // AT activation and keyboard Enter (via Main shortcuts)
+                    // share this path with double-click.
+                    onClicked: root.model.openEntry(entry.path)
 
                     background: Rectangle {
-                        color: entry.hovered ? Theme.surfaceRaised : "transparent"
+                        // Current entry is the caret; hover is transient.
+                        color: entries.currentIndex === entry.index ? Theme.selection
+                            : entry.hovered ? Theme.surfaceRaised : "transparent"
                     }
 
                     contentItem: RowLayout {
@@ -201,12 +214,10 @@ Item {
                         drag.threshold: 8
 
                         onPressed: {
-                            entry.forceActiveFocus();
                             entries.currentIndex = entry.index;
                         }
                         onDoubleClicked: root.model.openEntry(entry.path)
                     }
-                    Keys.onReturnPressed: root.model.openEntry(entry.path)
                 }
 
             }
@@ -220,16 +231,29 @@ Item {
                 font.pixelSize: Theme.fontLg
             }
 
-            Text {
+            ColumnLayout {
                 anchors.centerIn: parent
                 visible: root.model && root.model.error.length > 0
-                text: root.model ? root.model.error : ""
-                color: Theme.danger
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBase
-                wrapMode: Text.Wrap
+                spacing: Theme.spaceMd
                 width: Math.min(480, parent.width - Theme.space2xl)
-                horizontalAlignment: Text.AlignHCenter
+
+                Text {
+                    text: root.model ? root.model.error : ""
+                    color: Theme.danger
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBase
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    Layout.fillWidth: true
+                }
+
+                Button {
+                    text: qsTr("Retry")
+                    activeFocusOnTab: false
+                    font.family: Theme.fontFamily
+                    Layout.alignment: Qt.AlignHCenter
+                    onClicked: root.model.reload()
+                }
             }
 
             Text {
@@ -269,5 +293,33 @@ Item {
         clearMethod: "clearMessage"
         message: root.model ? root.model.message : ""
         kind: root.model ? root.model.messageKind : "info"
+    }
+
+    // Mode-routed keyboard commands (decisions/0001), called from Main.
+    function moveCurrent(delta) {
+        if (!entries.count)
+            return;
+        var base = entries.currentIndex < 0 ? 0 : entries.currentIndex;
+        var next = Math.max(0, Math.min(entries.count - 1, base + delta));
+        entries.currentIndex = next;
+        entries.positionViewAtIndex(next, ListView.Contain);
+    }
+
+    function movePage(direction) {
+        var page = Math.max(1, Math.floor(entries.height / 36) - 1);
+        moveCurrent(direction * page);
+    }
+
+    function moveToEdge(first) {
+        if (!entries.count)
+            return;
+        var base = entries.currentIndex < 0 ? 0 : entries.currentIndex;
+        moveCurrent((first ? 0 : entries.count - 1) - base);
+    }
+
+    function openCurrent() {
+        if (!root.model || entries.currentIndex < 0 || !entries.currentItem)
+            return;
+        root.model.openEntry(entries.currentItem.path);
     }
 }

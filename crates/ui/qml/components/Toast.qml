@@ -13,7 +13,8 @@ Rectangle {
 
     visible: root.message.length > 0
     width: Math.min(520, label.implicitWidth + Theme.space2xl * 2)
-    height: 42
+    // Grows with wrapped text instead of eliding long errors away.
+    height: Math.max(42, label.implicitHeight + Theme.space2xl)
     color: Theme.surfaceRaised
     border.width: 1
     border.color: root.kind === "error" ? Theme.danger : Theme.accent
@@ -53,7 +54,7 @@ Rectangle {
             color: Theme.text
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBase
-            elide: Text.ElideRight
+            wrapMode: Text.WordWrap
             Layout.fillWidth: true
         }
 
@@ -68,9 +69,23 @@ Rectangle {
         }
     }
 
+    HoverHandler {
+        id: hoverHandler
+        onHoveredChanged: {
+            if (!root.visible)
+                return;
+            if (hovered)
+                timer.stop();
+            else
+                timer.restart();
+        }
+    }
+
     Timer {
         id: timer
-        interval: 3400
+        // Errors carry actionable text (long paths, recovery hints) and
+        // stay until read; info toasts remain brief.
+        interval: root.kind === "error" ? 10000 : 3400
         onTriggered: root.clear()
     }
 

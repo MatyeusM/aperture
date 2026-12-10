@@ -50,6 +50,8 @@ Item {
             Layout.fillWidth: true
             Layout.preferredHeight: places.contentHeight
             interactive: false
+            focus: false
+            activeFocusOnTab: false
             clip: true
             model: PlacesModel
 
@@ -65,6 +67,10 @@ Item {
                 width: places.width
                 height: 34
                 padding: 0
+                activeFocusOnTab: false
+                // Collapsed sidebar (width 0) must expose nothing: no
+                // invisible tab stops or AT targets on hidden rows.
+                visible: root.controller ? root.controller.sidebarVisible : true
 
                 Accessible.name: placeRow.name
                 Accessible.description: placeRow.description
@@ -135,6 +141,8 @@ Item {
             id: devices
             Layout.fillWidth: true
             Layout.fillHeight: true
+            focus: false
+            activeFocusOnTab: false
             clip: true
             model: DevicesModel
 
@@ -157,9 +165,12 @@ Item {
                 width: devices.width
                 height: 40
                 padding: 0
+                activeFocusOnTab: false
+                visible: root.controller ? root.controller.sidebarVisible : true
 
                 Accessible.name: deviceRow.name
                 Accessible.description: deviceRow.description + ", " + deviceRow.detail
+                Accessible.selected: root.controller && root.controller.path === deviceRow.path
 
                 background: Rectangle {
                     color: deviceRow.hovered ? Theme.surfaceRaised : "transparent"

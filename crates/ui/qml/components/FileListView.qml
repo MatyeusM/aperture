@@ -20,8 +20,10 @@ ListView {
 
     model: root.controller
     clip: true
-    focus: true
-    activeFocusOnTab: true
+    // No focus in tabs (decisions/0001): keys route from Main's window
+    // shortcuts to move()/openCurrent() below, acting on currentIndex.
+    focus: false
+    activeFocusOnTab: false
     currentIndex: -1
     reuseItems: true
     cacheBuffer: 0
@@ -47,7 +49,7 @@ ListView {
         id: snapAnim
         target: root
         property: "contentY"
-        duration: 110
+        duration: Theme.duration(110)
         easing.type: Easing.OutCubic
         onFinished: root.snapping = false
     }
@@ -66,36 +68,46 @@ ListView {
         snapAnim.restart();
     }
 
-    function move(delta) {
+    // Movement is invoked by Main's mode-routed shortcuts (decisions/0001),
+    // never by widget focus. `extend` grows the selection from the anchor
+    // (Shift+arrows) instead of collapsing it to the new current row.
+    function move(delta, extend) {
         var count = root.count;
         if (!count)
             return;
-        var next = root.currentIndex < 0 ? 0 : root.currentIndex + delta;
-        next = Math.max(0, Math.min(count - 1, next));
+        var base = root.currentIndex < 0 ? 0 : root.currentIndex;
+        var next = Math.max(0, Math.min(count - 1, base + delta));
         root.currentIndex = next;
         root.snapTargetRow = next;
         snapAnim.stop();
         root.positionViewAtIndex(next, ListView.Contain);
         root.snapTargetY = root.contentY;
         root.snapping = false;
-        if (root.selection)
-            root.selection.setSingle(next, root.controller.rowPath(next));
+        if (root.selection) {
+            var path = root.controller.rowPath(next);
+            if (extend)
+                root.selection.click(next, path, Qt.ShiftModifier);
+            else
+                root.selection.setSingle(next, path);
+        }
     }
 
-    Keys.onUpPressed: function(event) {
-        move(-1);
-        event.accepted = true;
+    function movePage(direction, extend) {
+        var page = Math.max(1, Math.floor(root.height / root.rowPx) - 1);
+        move(direction * page, extend);
     }
-    Keys.onDownPressed: function(event) {
-        move(1);
-        event.accepted = true;
+
+    function moveToEdge(first, extend) {
+        var count = root.count;
+        if (!count)
+            return;
+        var base = root.currentIndex < 0 ? 0 : root.currentIndex;
+        move((first ? 0 : count - 1) - base, extend);
     }
-    Keys.onPressed: function(event) {
-        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-            if (root.currentIndex >= 0)
-                root.controller.openRow(root.currentIndex);
-            event.accepted = true;
-        }
+
+    function openCurrent() {
+        if (root.currentIndex >= 0 && root.controller)
+            root.controller.openRow(root.currentIndex);
     }
 
     delegate: ItemDelegate {
@@ -119,15 +131,25 @@ ListView {
         width: ListView.view.width
         height: root.rowPx
         padding: 0
+        activeFocusOnTab: false
 
         Accessible.name: row.name + ", " + row.kindLabel
         Accessible.description: row.isDir ? qsTr("Folder") : row.sizeLabel
         Accessible.selected: root.selection && root.selection.isSelected(row.path)
 
+        // Assistive-tech activation: the overlay MouseArea owns real
+        // mouse clicks, so this only fires for synthetic AT clicks.
+        onClicked: {
+            if (root.editingPath !== row.path && !root.editingNewFolder)
+                root.controller.openRow(row.index);
+        }
+
         background: Rectangle {
             color: row.Accessible.selected ? Theme.selection
                 : mouse.containsMouse ? Theme.surfaceRaised : "transparent"
-            border.width: row.activeFocus ? 2 : 0
+            // The current row is the keyboard caret (decisions/0001), shown
+            // by this outline instead of any widget-focus ring.
+            border.width: root.currentIndex === row.index ? 2 : 0
             border.color: Theme.focus
         }
 
@@ -145,6 +167,7 @@ ListView {
             }
 
             Text {
+                id: nameLabel
                 visible: root.editingPath !== row.path
                 text: row.name
                 color: Theme.text
@@ -154,6 +177,10 @@ ListView {
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 Layout.fillWidth: true
+                // Elided names need a way back to the full text.
+                ToolTip.text: row.name
+                ToolTip.visible: row.hovered && nameLabel.truncated
+                ToolTip.delay: 600
             }
 
             TextField {
@@ -165,6 +192,7 @@ ListView {
                 font.pixelSize: Theme.fontBase
                 color: Theme.text
                 selectByMouse: true
+                activeFocusOnTab: false
                 Accessible.name: qsTr("Rename")
                 property bool committing: false
 
@@ -270,7 +298,6 @@ ListView {
             drag.threshold: 8
 
             onPressed: function(mouse) {
-                row.forceActiveFocus();
                 root.currentIndex = row.index;
                 if (mouse.button === Qt.LeftButton) {
                     dragStarted = false;
@@ -347,6 +374,7 @@ ListView {
                 font.pixelSize: Theme.fontBase
                 color: Theme.text
                 selectByMouse: true
+                activeFocusOnTab: false
                 Accessible.name: qsTr("New folder name")
                 property bool committing: false
 

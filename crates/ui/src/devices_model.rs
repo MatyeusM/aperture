@@ -40,6 +40,10 @@ pub mod qobject {
         #[qinvokable]
         fn refresh(self: Pin<&mut Self>);
 
+        /// Device paths by position, for Alt+Shift+number shortcuts.
+        #[qinvokable]
+        fn device_path_at(self: &DevicesModel, index: i32) -> QString;
+
         #[qinvokable]
         #[cxx_override]
         fn data(self: &DevicesModel, index: &QModelIndex, role: i32) -> QVariant;
@@ -72,7 +76,7 @@ use core::pin::Pin;
 
 use aperture_core::Device;
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QVariant};
+use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
 
 use crate::variant;
 
@@ -144,6 +148,13 @@ impl qobject::DevicesModel {
                 }
             }
         });
+    }
+
+    pub fn device_path_at(&self, index: i32) -> QString {
+        self.devices
+            .get(index as usize)
+            .map(|device| QString::from(device.path.to_string_lossy().as_ref()))
+            .unwrap_or_default()
     }
 
     pub fn refresh(mut self: Pin<&mut Self>) {

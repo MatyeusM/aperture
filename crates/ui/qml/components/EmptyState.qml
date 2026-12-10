@@ -37,8 +37,9 @@ Item {
         Text {
             Layout.alignment: Qt.AlignHCenter
             text: root.controller && root.controller.hiddenCount > 0
-                ? qsTr("%1 hidden item%2").arg(root.controller.hiddenCount)
-                    .arg(root.controller.hiddenCount === 1 ? "" : "s")
+                ? (root.controller.hiddenCount === 1
+                    ? qsTr("1 hidden item")
+                    : qsTr("%1 hidden items").arg(root.controller.hiddenCount))
                 : qsTr("Nothing to show here yet.")
             color: Theme.textMuted
             font.family: Theme.fontFamily
@@ -54,6 +55,7 @@ Item {
 
             Button {
                 text: qsTr("New folder")
+                activeFocusOnTab: false
                 font.family: Theme.fontFamily
                 onClicked: root.requestNewFolder()
                 background: Rectangle {
@@ -65,6 +67,7 @@ Item {
             Button {
                 visible: root.controller && root.controller.hiddenCount > 0
                 text: qsTr("Show hidden files")
+                activeFocusOnTab: false
                 flat: true
                 font.family: Theme.fontFamily
                 palette.buttonText: Theme.text

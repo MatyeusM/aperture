@@ -10,6 +10,8 @@ ListView {
 
     model: TabsModel
     orientation: ListView.Horizontal
+    focus: false
+    activeFocusOnTab: false
     clip: true
     implicitWidth: Math.min(root.maxWidth, contentWidth)
     implicitHeight: 34
@@ -30,8 +32,10 @@ ListView {
         width: Math.min(220, Math.max(120, tabText.implicitWidth + 60))
         height: 30
         padding: 0
+        activeFocusOnTab: false
 
         Accessible.name: tab.title + ", " + tab.kind
+        Accessible.selected: TabsModel.activeIndex === tab.index
 
         background: Rectangle {
             color: TabsModel.activeIndex === tab.index ? Theme.surfaceRaised : "transparent"

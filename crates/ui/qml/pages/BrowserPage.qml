@@ -23,6 +23,8 @@ Item {
     property string selectedPath: selection.firstPath()
     property string editingPath: ""
     property bool editingNewFolder: false
+    property bool pathEditing: toolbar.pathEditing
+    property bool filterEditing: toolbar.filterEditing
 
     SelectionState {
         id: selection
@@ -109,7 +111,7 @@ Item {
                 NumberAnimation on x {
                     from: -parent.width
                     to: parent.width * 3
-                    duration: 900
+                    duration: Theme.duration(900)
                     loops: Animation.Infinite
                     running: root.controller && root.controller.loading && Theme.animations
                 }
@@ -180,8 +182,13 @@ Item {
                             ? event.proposedAction : Qt.CopyAction;
                     }
 
+                    property string dropLabelText: ""
+
                     function acceptDrag(event) {
-                        event.accept(dropAction(event));
+                        var action = dropAction(event);
+                        dropLabelText = action === Qt.MoveAction
+                            ? qsTr("Release to move") : qsTr("Release to copy");
+                        event.accept(action);
                     }
                 }
 
@@ -199,6 +206,17 @@ Item {
                     color: "transparent"
                     border.width: 2
                     border.color: Theme.accent
+
+                    Text {
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Theme.spaceMd
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: dropArea.dropLabelText
+                        color: Theme.accent
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontBase
+                        font.weight: Font.DemiBold
+                    }
                 }
 
                 StackLayout {
@@ -207,6 +225,7 @@ Item {
                     currentIndex: root.controller ? root.controller.viewMode : 0
 
                     FileListView {
+                        id: listView
                         controller: root.controller
                         selection: selection
                         contextMenu: fileMenu
@@ -218,6 +237,7 @@ Item {
                     }
 
                     FileGridView {
+                        id: gridView
                         controller: root.controller
                         selection: selection
                         contextMenu: fileMenu
@@ -263,6 +283,7 @@ Item {
                         }
                         Button {
                             text: qsTr("Retry")
+                            activeFocusOnTab: false
                             font.family: Theme.fontFamily
                             Layout.alignment: Qt.AlignHCenter
                             onClicked: root.controller.reload()
@@ -292,6 +313,7 @@ Item {
                         }
                         Button {
                             text: qsTr("Cancel")
+                            activeFocusOnTab: false
                             flat: true
                             font.family: Theme.fontFamily
                             palette.buttonText: Theme.accent
@@ -315,35 +337,33 @@ Item {
         property int targetRow: -1
         property bool targetIsArchive: false
 
+        // One verb: Open already dispatches (folder navigates, image/archive
+        // open viewer tabs, executable launches, everything else goes to
+        // the default application). A second near-identical item only
+        // added menu noise.
         MenuItem { text: qsTr("Open"); onTriggered: root.controller.openRow(fileMenu.targetRow) }
-        MenuItem { text: qsTr("Open with default application"); onTriggered: root.controller.openExternal(fileMenu.targetPath) }
         MenuItem { text: qsTr("Extract here…"); visible: fileMenu.targetIsArchive; onTriggered: root.requestExtractHere(fileMenu.targetPath) }
         MenuSeparator {}
         MenuItem { text: qsTr("Cut"); onTriggered: root.controller.copyPaths(visiblePaths(), true) }
         MenuItem { text: qsTr("Copy"); onTriggered: root.controller.copyPaths(visiblePaths(), false) }
-        MenuItem { text: qsTr("Copy path"); onTriggered: root.controller.copyPath(fileMenu.targetPath) }
         MenuSeparator {}
         MenuItem { text: qsTr("Restore"); visible: root.controller && root.controller.isTrash; onTriggered: {
             var paths = visiblePaths();
-            if (paths.length) {
+            if (paths.length)
                 root.requestRestore(paths);
-                selection.clear();
-            }
         } }
         MenuItem { text: qsTr("Rename"); visible: !(root.controller && root.controller.isTrash); onTriggered: root.startRename(fileMenu.targetPath) }
+        // Selection stays intact until the confirmation is accepted;
+        // clearing it here destroyed the user's selection even on Cancel.
         MenuItem { text: qsTr("Move to trash"); visible: !(root.controller && root.controller.isTrash); onTriggered: {
             var paths = visiblePaths();
-            if (paths.length) {
+            if (paths.length)
                 root.requestDelete(paths, false);
-                selection.clear();
-            }
         } }
         MenuItem { text: qsTr("Delete permanently"); onTriggered: {
             var paths = visiblePaths();
-            if (paths.length) {
+            if (paths.length)
                 root.requestDelete(paths, true);
-                selection.clear();
-            }
         } }
         MenuSeparator {}
         MenuItem { text: qsTr("Properties"); onTriggered: root.controller.showProperties(fileMenu.targetPath) }
@@ -356,6 +376,75 @@ Item {
         MenuSeparator {}
         MenuItem { text: qsTr("Select all"); onTriggered: selection.selectAll() }
         MenuItem { text: qsTr("Open terminal here"); onTriggered: root.controller.openTerminal() }
+    }
+
+    // --- Mode-routed keyboard commands (decisions/0001) -----------------
+    // Main's window shortcuts call these when the browser tab is active
+    // and no text editor/dialog owns the keys. The current item in the
+    // active view is the only caret; there is no widget focus to manage.
+
+    function activeView() {
+        return views.currentIndex === 0 ? listView : gridView;
+    }
+
+    function moveCurrent(delta, extend) {
+        activeView().move(delta, extend);
+    }
+
+    function moveVertical(direction, extend) {
+        if (views.currentIndex === 0)
+            listView.move(direction, extend);
+        else
+            gridView.move(direction * gridView.columnCount, extend);
+    }
+
+    function moveHorizontal(direction, extend) {
+        activeView().move(direction, extend);
+    }
+
+    function movePageCurrent(direction, extend) {
+        activeView().movePage(direction, extend);
+    }
+
+    function moveCurrentToEdge(first, extend) {
+        activeView().moveToEdge(first, extend);
+    }
+
+    function openCurrent() {
+        activeView().openCurrent();
+    }
+
+    /// Keyboard equivalent of right-clicking the current row: the same
+    /// menu, anchored at the current delegate.
+    function openCurrentContextMenu() {
+        var view = activeView();
+        var row = view.currentIndex;
+        if (row < 0 || !root.controller)
+            return;
+        var path = root.controller.rowPath(row);
+        if (!path)
+            return;
+        if (!selection.isSelected(path))
+            selection.setSingle(row, path);
+        fileMenu.targetPath = path;
+        fileMenu.targetRow = row;
+        fileMenu.targetIsArchive = root.controller.rowIsArchive(row);
+        var item = view.currentItem;
+        var pos = item ? item.mapToItem(root, 0, item.height) : Qt.point(0, 0);
+        fileMenu.popup(pos.x, pos.y);
+    }
+
+    /// Properties of the selection (or current row), unlike the toolbar's
+    /// folder properties.
+    function showCurrentProperties() {
+        var path = root.selectedPath;
+        if (!path && root.controller) {
+            var row = activeView().currentIndex;
+            if (row >= 0)
+                path = root.controller.rowPath(row);
+        }
+        if (path && root.controller)
+            root.controller.showProperties(path);
     }
 
     function focusPath() {
@@ -403,8 +492,15 @@ Item {
         var paths = visiblePaths();
         if (!paths.length || !root.controller)
             return;
-        root.controller.trashPaths(paths);
-        selection.clear();
+        // Same path as the context menu: honor the confirmation setting
+        // instead of trashing immediately. Selection is cleared when the
+        // deletion is accepted (Main.onDeleteAccepted), not here.
+        if (root.controller.confirmTrash) {
+            root.requestDelete(paths, false);
+        } else {
+            root.controller.trashPaths(paths);
+            selection.clear();
+        }
     }
 
     function deleteSelection() {
@@ -412,7 +508,6 @@ Item {
         if (!paths.length)
             return;
         root.requestDelete(paths, true);
-        selection.clear();
     }
 
     function startRename(path) {
@@ -431,6 +526,7 @@ Item {
 
     function commitRename(path, name) {
         root.controller.renamePath(path, name);
+        selection.renamePath(path, Paths.parent(path) + "/" + name);
         root.cancelEdit();
     }
 
@@ -440,9 +536,9 @@ Item {
     }
 
     function cancelEdit() {
+        // Cancelling a rename must not discard the user's multi-selection.
         root.editingPath = "";
         root.editingNewFolder = false;
-        selection.clear();
     }
 
     function showProperties() {

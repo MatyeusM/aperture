@@ -13,10 +13,13 @@ Item {
     property real fitScale: 1
     property real offsetX: 0
     property real offsetY: 0
-    property bool ctrlHeld: false
     readonly property real actualZoom: root.fitScale > 0 ? 1 / root.fitScale : 1
 
-    focus: true
+    // No focus in tabs (decisions/0001): Main's window shortcuts own the
+    // viewer keys (arrows, zoom, WASD pan) whenever this tab is active,
+    // so they work after tab switches without any focus to restore.
+    focus: false
+    activeFocusOnTab: false
 
     function recomputeFit() {
         if (!picture.implicitWidth || !picture.implicitHeight)
@@ -67,11 +70,23 @@ Item {
         root.offsetY = 0;
     }
 
+    /// Keyboard pan (WASD from Main shortcuts), clamped to the scaled
+    /// image overflowing the canvas on each axis.
+    function panBy(dx, dy) {
+        if (root.zoom <= 1 || !picture.implicitWidth)
+            return;
+        var scaledW = picture.implicitWidth * root.fitScale * root.zoom;
+        var scaledH = picture.implicitHeight * root.fitScale * root.zoom;
+        var maxX = Math.max(0, (scaledW - canvas.width) / 2);
+        var maxY = Math.max(0, (scaledH - canvas.height) / 2);
+        root.offsetX = Math.max(-maxX, Math.min(maxX, root.offsetX + dx));
+        root.offsetY = Math.max(-maxY, Math.min(maxY, root.offsetY + dy));
+    }
+
     Connections {
         target: root.model
         function onImagePathChanged() {
             root.fit();
-            canvas.forceActiveFocus();
         }
     }
 
@@ -143,6 +158,7 @@ Item {
 
                 Text {
                     text: Math.round(root.fitScale * root.zoom * 100) + "%"
+                    Accessible.name: qsTr("Zoom level")
                     color: Theme.textMuted
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBase
@@ -182,14 +198,13 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            focus: true
 
             onWidthChanged: root.recomputeFit()
             onHeightChanged: root.recomputeFit()
-            Component.onCompleted: canvas.forceActiveFocus()
 
             Image {
                 id: picture
+                Accessible.name: root.model ? root.model.fileName : ""
                 anchors.centerIn: parent
                 source: root.model ? root.model.imageUrl : ""
                 sourceSize.width: 1920
@@ -225,7 +240,7 @@ Item {
                         ? event.angleDelta.y : event.pixelDelta.y;
                     if (event.inverted)
                         delta = -delta;
-                    var ctrl = root.ctrlHeld || (event.modifiers & Qt.ControlModifier);
+                    var ctrl = !!(event.modifiers & Qt.ControlModifier);
                     if (delta > 0) {
                         if (ctrl) root.zoomAt(1.25, event.x, event.y);
                         else root.zoomIn();
@@ -267,16 +282,39 @@ Item {
                 font.pixelSize: Theme.fontBase
             }
 
-            Text {
+            ColumnLayout {
                 anchors.centerIn: parent
                 visible: root.model && root.model.error.length > 0
-                text: root.model ? root.model.error : ""
-                color: Theme.danger
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBase
-                wrapMode: Text.Wrap
+                spacing: Theme.spaceMd
                 width: Math.min(480, parent.width - Theme.space2xl)
-                horizontalAlignment: Text.AlignHCenter
+
+                Text {
+                    text: root.model ? root.model.error : ""
+                    color: Theme.danger
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBase
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    Layout.fillWidth: true
+                }
+
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    spacing: Theme.spaceSm
+
+                    Button {
+                        text: qsTr("Retry")
+                        activeFocusOnTab: false
+                        font.family: Theme.fontFamily
+                        onClicked: root.model.open(root.model.imagePath)
+                    }
+                    Button {
+                        text: qsTr("Close")
+                        activeFocusOnTab: false
+                        font.family: Theme.fontFamily
+                        onClicked: root.closeRequested()
+                    }
+                }
             }
         }
     }
@@ -291,38 +329,4 @@ Item {
         kind: root.model ? root.model.messageKind : "info"
     }
 
-    Keys.onReleased: function(event) {
-        if (event.key === Qt.Key_Control)
-            root.ctrlHeld = false;
-    }
-
-    Keys.onPressed: function(event) {
-        if (!root.model)
-            return;
-        if (event.key === Qt.Key_Control) {
-            root.ctrlHeld = true;
-            return;
-        }
-        switch (event.key) {
-        case Qt.Key_Left:
-            root.model.previous();
-            break;
-        case Qt.Key_Right:
-            root.model.next();
-            break;
-        case Qt.Key_Plus:
-        case Qt.Key_Equal:
-            root.zoomIn();
-            break;
-        case Qt.Key_Minus:
-            root.zoomOut();
-            break;
-        case Qt.Key_0:
-            root.fit();
-            break;
-        default:
-            return;
-        }
-        event.accepted = true;
-    }
 }

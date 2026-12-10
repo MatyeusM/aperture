@@ -6,7 +6,15 @@
 
 fn main() {
     let system = aperture_core::system::detect();
-    let settings = aperture_core::Settings::load(&system);
+    let mut settings = aperture_core::Settings::load(&system);
+    // Optional initial folder (used by "Open in new window" from the
+    // breadcrumb menu): a directory argument replaces the restored path.
+    if let Some(arg) = std::env::args().nth(1) {
+        let dir = std::path::PathBuf::from(arg);
+        if dir.is_dir() {
+            settings.last_path = Some(dir);
+        }
+    }
     let theme = match aperture_core::Theme::load() {
         Ok(theme) => theme.unwrap_or_else(aperture_core::Theme::builtin),
         Err(error) => {

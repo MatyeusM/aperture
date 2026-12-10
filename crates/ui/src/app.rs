@@ -58,6 +58,7 @@ pub mod qobject {
         #[qproperty(bool, sort_ascending)]
         #[qproperty(i32, theme_mode)]
         #[qproperty(bool, sidebar_visible)]
+        #[qproperty(bool, confirm_trash)]
         #[qproperty(bool, can_go_back)]
         #[qproperty(bool, can_go_forward)]
         #[qproperty(bool, can_go_up)]
@@ -213,6 +214,10 @@ pub mod qobject {
 
         #[qinvokable]
         fn open_external(self: Pin<&mut Self>, path: QString);
+
+        /// Spawn a new Aperture instance initialised at `path`.
+        #[qinvokable]
+        fn open_in_new_instance(self: Pin<&mut Self>, path: QString);
 
         #[qinvokable]
         fn show_properties(self: Pin<&mut Self>, path: QString);

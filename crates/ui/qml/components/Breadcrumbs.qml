@@ -33,6 +33,14 @@ Item {
             base = (base === "/" ? "" : base) + "/" + parts[i];
             list.push({ label: parts[i], path: base });
         }
+        // Deep paths collapse to first … last five. The fixed-size repeater
+        // previously dropped components past ten silently (ancestors became
+        // unreachable) and could clip the current folder off the right edge
+        // at narrow widths; the current folder is always in the window now.
+        if (list.length > 7) {
+            return [list[0], { label: "…", path: "", ellipsis: true }]
+                .concat(list.slice(list.length - 5));
+        }
         return list;
     }
 
@@ -84,11 +92,14 @@ Item {
                     id: crumbButton
                     text: crumb ? crumb.label : ""
                     flat: true
+                    activeFocusOnTab: false
+                    enabled: crumb !== null && crumb.path.length > 0
                     padding: 4
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBase
                     font.weight: Font.DemiBold
-                    palette.buttonText: index === root.crumbs.length - 1 ? Theme.accent : Theme.text
+                    palette.buttonText: index === root.crumbs.length - 1 ? Theme.accent
+                        : (crumb && crumb.ellipsis) ? Theme.textMuted : Theme.text
                     Accessible.name: crumb ? qsTr("Go to %1").arg(crumb.path) : ""
                     onClicked: {
                         if (root.controller && crumb)
@@ -97,8 +108,38 @@ Item {
                     background: Rectangle {
                         color: crumbButton.hovered ? Theme.surfaceRaised : "transparent"
                     }
+
+                    // Right-click on a crumb acts on that crumb's folder:
+                    // copy its path, or spawn a new Aperture instance there.
+                    // Left clicks pass through to the Button (navigate).
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.RightButton
+                        onClicked: {
+                            if (crumb && crumb.path.length > 0) {
+                                crumbMenu.targetPath = crumb.path;
+                                crumbMenu.popup();
+                            }
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    AppMenu {
+        id: crumbMenu
+        property string targetPath: ""
+
+        MenuItem {
+            text: qsTr("Copy path")
+            enabled: root.controller !== null
+            onTriggered: root.controller.copyPath(crumbMenu.targetPath)
+        }
+        MenuItem {
+            text: qsTr("Open in new window")
+            enabled: root.controller !== null
+            onTriggered: root.controller.openInNewInstance(crumbMenu.targetPath)
         }
     }
 
@@ -110,6 +151,8 @@ Item {
         font.pixelSize: Theme.fontBase
         color: Theme.text
         selectByMouse: true
+        activeFocusOnTab: false
+        Accessible.name: qsTr("Location")
         placeholderText: qsTr("Location")
         background: Rectangle {
             color: Theme.surfaceRaised

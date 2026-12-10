@@ -20,6 +20,10 @@ Item {
     property string confirmMode: ""
     property var confirmPaths: []
 
+    // Any modal dialog open? Main's tab shortcuts stand down while so.
+    readonly property bool anyOpen: input.visible || confirm.visible
+        || propsDialog.visible || shortcutsDialog.visible
+
     function password() {
         root.inputMode = "password";
         input.heading = qsTr("Password required");
@@ -33,9 +37,13 @@ Item {
         root.confirmPaths = paths;
         root.confirmMode = permanent ? "delete" : "trash";
         confirm.heading = permanent ? qsTr("Delete permanently?") : qsTr("Move to trash?");
+        var names = paths.map(function(path) { return Paths.name(path); });
+        var describe = names.length <= 3 ? names.join(", ")
+            : names.slice(0, 3).join(", ")
+                + qsTr(" and %1 more").arg(names.length - 3);
         confirm.message = permanent
-            ? qsTr("These items will be deleted immediately. This cannot be undone.")
-            : qsTr("These items will be moved to the trash.");
+            ? qsTr("These items will be deleted immediately and cannot be undone: %1").arg(describe)
+            : qsTr("These items will be moved to the trash: %1").arg(describe);
         confirm.actionLabel = permanent ? qsTr("Delete") : qsTr("Move to trash");
         confirm.destructive = permanent;
         confirm.open();
@@ -51,9 +59,9 @@ Item {
         confirm.open();
     }
 
-    function properties() {
+    function properties(path) {
         if (root.controller)
-            root.controller.showProperties(root.controller.path);
+            root.controller.showProperties(path ? path : root.controller.path);
     }
 
     function shortcuts() {
@@ -80,6 +88,7 @@ Item {
     }
 
     PropertiesDialog {
+        id: propsDialog
         controller: root.controller
     }
 

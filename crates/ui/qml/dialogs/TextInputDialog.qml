@@ -70,6 +70,7 @@ AppDialog {
             font.pixelSize: Theme.fontBase
             color: Theme.text
             echoMode: root.echo
+            Accessible.name: root.prompt
             selectByMouse: true
             Keys.onReturnPressed: root.accept()
             Keys.onEscapePressed: root.reject()

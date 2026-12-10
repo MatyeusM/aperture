@@ -40,6 +40,13 @@ pub mod qobject {
         #[qinvokable]
         fn record_use(self: Pin<&mut Self>, id: QString);
 
+        /// Sidebar entries by position, for Alt+number keyboard shortcuts.
+        #[qinvokable]
+        fn place_path_at(self: &PlacesModel, index: i32) -> QString;
+
+        #[qinvokable]
+        fn place_id_at(self: &PlacesModel, index: i32) -> QString;
+
         #[qinvokable]
         #[cxx_override]
         fn data(self: &PlacesModel, index: &QModelIndex, role: i32) -> QVariant;
@@ -156,6 +163,20 @@ impl qobject::PlacesModel {
                 }
             });
         });
+    }
+
+    pub fn place_path_at(&self, index: i32) -> QString {
+        self.places
+            .get(index as usize)
+            .map(|place| QString::from(place.path.to_string_lossy().as_ref()))
+            .unwrap_or_default()
+    }
+
+    pub fn place_id_at(&self, index: i32) -> QString {
+        self.places
+            .get(index as usize)
+            .map(|place| QString::from(&place.id))
+            .unwrap_or_default()
     }
 
     pub fn record_use(mut self: Pin<&mut Self>, id: QString) {

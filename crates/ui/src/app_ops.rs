@@ -229,6 +229,15 @@ impl AppController {
         );
     }
 
+    pub fn open_in_new_instance(self: Pin<&mut Self>, path: QString) {
+        let path = PathBuf::from(path.to_string());
+        self.spawn_op(
+            move || aperture_core::ops::open_in_new_instance(&path),
+            None,
+            false,
+        );
+    }
+
     pub fn show_properties(self: Pin<&mut Self>, path: QString) {
         let path = PathBuf::from(path.to_string());
         let thread = self.qt_thread();

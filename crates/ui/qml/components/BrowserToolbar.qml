@@ -9,6 +9,10 @@ RowLayout {
     property var controller: null
     property bool compact: root.width < 760
     property bool filterExpanded: !root.compact
+    // Explicit editing state for Main's shortcut guard: deriving this
+    // from focus introspection proved unreliable for TextField internals.
+    property bool pathEditing: crumbs.editing
+    property bool filterEditing: filterField.activeFocus
     signal requestShortcuts()
     signal requestProperties()
 
@@ -76,8 +80,12 @@ RowLayout {
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontBase
         placeholderText: qsTr("Filter")
+        Accessible.name: qsTr("Filter files")
+        // Reached via Ctrl+F, not Tab stops (decisions/0001).
+        activeFocusOnTab: false
         color: Theme.text
         selectByMouse: true
+        Keys.onEscapePressed: text = ""
         Component.onCompleted: {
             if (root.controller)
                 text = root.controller.filterText;
@@ -96,8 +104,10 @@ RowLayout {
     IconButton {
         iconName: "magnify"
         label: qsTr("Filter files")
+        // Always visible: at wide widths hiding it stranded users with no
+        // way to reopen a filter collapsed via Ctrl+F.
         active: root.filterExpanded
-        visible: root.compact
+        toggleable: true
         onClicked: {
             root.filterExpanded = !root.filterExpanded;
             if (root.filterExpanded)
@@ -109,6 +119,7 @@ RowLayout {
         iconName: "eye"
         label: qsTr("Show hidden files")
         active: root.controller && root.controller.showHidden
+        toggleable: true
         onClicked: root.controller.toggleHidden()
     }
 
@@ -116,6 +127,7 @@ RowLayout {
         iconName: "view-list"
         label: qsTr("List view")
         active: root.controller && root.controller.viewMode === 0
+        toggleable: true
         onClicked: root.controller.chooseViewMode(0)
     }
 
@@ -123,6 +135,7 @@ RowLayout {
         iconName: "view-grid"
         label: qsTr("Icons view")
         active: root.controller && root.controller.viewMode === 1
+        toggleable: true
         onClicked: root.controller.chooseViewMode(1)
     }
 
@@ -136,7 +149,6 @@ RowLayout {
     IconButton {
         iconName: "dots-vertical"
         label: qsTr("More")
-        focusOutline: true
         onClicked: moreMenu.popup()
     }
 

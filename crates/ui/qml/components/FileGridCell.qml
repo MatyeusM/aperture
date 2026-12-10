@@ -35,6 +35,7 @@ ItemDelegate {
 
     readonly property int visualSize: Math.round((view && view.controller ? view.controller.iconSize : 96) * 0.72)
     width: view ? view.gridCellWidth : 168
+    activeFocusOnTab: false
     implicitHeight: 4 + visualSize + 12 + nameText.implicitHeight + 4 + 20 + 4
 
     readonly property bool selectedItem: {
@@ -47,12 +48,21 @@ ItemDelegate {
     Accessible.description: cell.isDir ? qsTr("Folder") : cell.sizeLabel
     Accessible.selected: cell.selectedItem
 
+    // Assistive-tech activation (overlay MouseArea owns real mouse clicks).
+    onClicked: {
+        if (cell.controller && cell.path.length > 0
+            && cell.editingPath !== cell.path)
+            cell.controller.openRow(cell.flatIndex);
+    }
+
     background: Rectangle {
         anchors.fill: parent
         color: cell.selectedItem ? Theme.selection
             : cellMouse.containsMouse ? Theme.surfaceRaised : "transparent"
-        // No focus outline: the selected cell is the focus indicator.
-        border.width: cell.selectedItem ? 1 : 0
+        // The current cell is the keyboard caret (decisions/0001): a
+        // stronger outline than the plain selection border.
+        border.width: cell.view && cell.view.currentIndex === cell.flatIndex ? 2
+            : cell.selectedItem ? 1 : 0
         border.color: Theme.accent
     }
 
@@ -98,7 +108,13 @@ ItemDelegate {
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignTop
             wrapMode: Text.Wrap
-            maximumLineCount: 0
+            // Two lines, then elide: unbounded wrapping let one long name
+            // grow its whole row. The full name stays in the tooltip.
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            ToolTip.text: cell.name
+            ToolTip.visible: cell.hovered && nameText.truncated
+            ToolTip.delay: 600
         }
 
         Loader {
@@ -119,6 +135,7 @@ ItemDelegate {
                     font.pixelSize: Theme.fontBase
                     color: Theme.text
                     selectByMouse: true
+                    activeFocusOnTab: false
                     horizontalAlignment: TextInput.AlignHCenter
                     Accessible.name: qsTr("Rename")
                     property bool committing: false
@@ -205,7 +222,6 @@ ItemDelegate {
         drag.threshold: 8
 
         onPressed: function(mouse) {
-            cell.forceActiveFocus();
             if (cell.view)
                 cell.view.currentIndex = cell.flatIndex;
             if (mouse.button === Qt.LeftButton) {

@@ -56,7 +56,8 @@ Rectangle {
             }
             IconButton {
                 iconName: "window-maximize"
-                label: qsTr("Maximize")
+                label: Window.window && Window.window.visibility === Window.Maximized
+                    ? qsTr("Restore") : qsTr("Maximize")
                 iconPx: 14
                 onClicked: {
                     if (!Window.window)

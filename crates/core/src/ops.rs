@@ -186,6 +186,28 @@ pub fn delete_permanent(paths: &[PathBuf]) -> Result<(), FsError> {
     Ok(())
 }
 
+/// Spawn a new Aperture process initialised at `dir` (the binary takes
+/// an optional initial folder as its first argument). The child is
+/// reaped on a background thread like other launched executables.
+pub fn open_in_new_instance(dir: &Path) -> Result<(), FsError> {
+    let exe = std::env::current_exe().map_err(|error| FsError::io(dir, error))?;
+    let mut command = Command::new(exe);
+    command
+        .arg(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match command.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            Ok(())
+        }
+        Err(error) => Err(FsError::io(dir, error)),
+    }
+}
+
 pub fn open_external(path: &Path) -> Result<(), FsError> {
     open::that_detached(path)
         .map_err(|error| FsError::message(format!("Could not open “{}”: {error}", path.display())))

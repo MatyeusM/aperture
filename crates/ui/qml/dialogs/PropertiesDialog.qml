@@ -20,6 +20,7 @@ AppDialog {
         Layout.bottomMargin: Theme.spaceSm
         Item { Layout.fillWidth: true }
         DialogButton {
+            id: closeButton
             text: qsTr("Close")
             primary: true
             onClicked: root.reject()
@@ -32,6 +33,8 @@ AppDialog {
         border.color: Theme.border
     }
 
+    onOpened: closeButton.forceActiveFocus()
+
     onClosed: {
         if (root.controller)
             root.controller.closeProperties();
@@ -42,14 +45,16 @@ AppDialog {
         anchors.margins: Theme.spaceLg
         contentWidth: availableWidth
 
-        Text {
+        TextEdit {
             width: root.width - Theme.spaceLg * 3
             text: root.controller ? root.controller.propertiesText : ""
             color: Theme.text
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBase
-            lineHeight: 1.5
             wrapMode: Text.WrapAnywhere
+            readOnly: true
+            selectByMouse: true
+            activeFocusOnTab: false
             Accessible.name: qsTr("File properties")
         }
     }

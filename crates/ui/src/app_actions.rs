@@ -167,6 +167,7 @@ impl AppController {
             .set_sort_key(sort_key_index(settings.sort_key));
         self.as_mut().set_sort_ascending(settings.sort_ascending);
         self.as_mut().set_sidebar_visible(settings.sidebar_visible);
+        self.as_mut().set_confirm_trash(settings.confirm_trash);
         self.as_mut().set_theme_mode(match settings.theme {
             ThemeMode::Dark => 1,
             ThemeMode::Light => 2,
