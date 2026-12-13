@@ -2,41 +2,65 @@ import QtQuick
 import QtQuick.Controls
 import Aperture 1.0
 
-// Flat button used in every dialog footer. Primary actions are filled with the
-// brand color; secondary actions stay flat with a visible hover state.
+// Button used in every dialog footer, semibold throughout.
+// Primary actions are outlined in the brand colour (accent, or danger
+// for destructive confirms) with brand-coloured text on the base
+// surface; hover/focus inverts them — brand fill, dark text — and
+// pressing deepens the fill. Secondary actions keep muted-white text
+// and a faint border; hovering turns text + border brand-coloured.
+// Colour changes animate over Theme.fastMs.
+// Dialogs keep visible focus (decisions/0001 exception): a focused
+// primary inverts like a hovered one; a focused secondary instead
+// gets a 2 px focus border (text unchanged), so the safe default —
+// e.g. Cancel on a destructive confirm — never reads as the primary.
 Button {
     id: root
 
     property bool primary: false
     property bool danger: false
 
+    readonly property color brand: (root.primary && root.danger) ? Theme.danger : Theme.accent
+    readonly property bool engaged: root.hovered || root.activeFocus
+    // Not readonly: Behavior below needs a writable property to animate.
+    property color labelColor: root.primary
+        ? ((root.engaged || root.down) ? Theme.accentText : root.brand)
+        : root.down ? Qt.darker(Theme.accent, 1.12)
+            : root.hovered ? Theme.accent : Theme.text
+
+    Behavior on labelColor {
+        ColorAnimation { duration: Theme.duration(Theme.fastMs) }
+    }
+
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fontBase
+    font.weight: Font.DemiBold
     font.letterSpacing: 0.5
     padding: 10
     flat: !root.primary
 
-    palette.buttonText: root.primary ? Theme.accentText : Theme.text
+    palette.buttonText: root.labelColor
 
-    // Dialogs keep visible focus (decisions/0001 exception): a 2 px ring
-    // inside the button edge. On filled primary buttons the ring uses the
-    // background color so it stays visible against the accent/danger fill.
     background: ChamferRect {
-        // Primary buttons brighten on hover and deepen when pressed;
-        // flat buttons lift to the raised surface on hover.
         fill: root.primary
             ? (root.down
-                ? Qt.darker(root.danger ? Theme.danger : Theme.accent, 1.12)
-                : root.hovered
-                    ? Qt.lighter(root.danger ? Theme.danger : Theme.accent, 1.12)
-                    : (root.danger ? Theme.danger : Theme.accent))
-            : root.hovered ? Theme.surfaceRaised : "transparent"
-        edgeWidth: root.activeFocus ? 2 : (root.primary ? 0 : 1)
-        edgeColor: root.activeFocus
-            ? (root.primary ? Theme.background : Theme.focus)
-            : Theme.border
+                ? Qt.darker(root.brand, 1.12)
+                : root.engaged ? root.brand : Theme.surface)
+            : root.down ? Theme.selection : Theme.surface
+        edgeWidth: root.primary ? 2 : (root.activeFocus ? 2 : 1)
+        edgeColor: root.primary
+            ? (root.down ? Qt.darker(root.brand, 1.12) : root.brand)
+            : root.down ? Qt.darker(Theme.accent, 1.12)
+                : root.hovered ? Theme.accent
+                    : root.activeFocus ? Theme.focus : Theme.border
         cut: 0
         cutBottomRight: 12
+
+        Behavior on fill {
+            ColorAnimation { duration: Theme.duration(Theme.fastMs) }
+        }
+        Behavior on edgeColor {
+            ColorAnimation { duration: Theme.duration(Theme.fastMs) }
+        }
     }
 
     // Enter/Return activates the focused button (Space already does via

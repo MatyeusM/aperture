@@ -654,6 +654,50 @@ pub fn extract_entries_to(
         .map_err(|error| ArchiveError::message(error.to_string()))
 }
 
+/// The single top-level name shared by every entry, if there is exactly
+/// one (a lone file or a lone folder tree). `None` for empty or
+/// multi-root archives.
+fn single_top_level_name(entries: &[ArchiveEntry]) -> Option<String> {
+    let mut root: Option<String> = None;
+    for entry in entries {
+        let parts = split_archive_path(&entry.path);
+        let Some(first) = parts.first() else {
+            continue;
+        };
+        match &root {
+            None => root = Some((*first).to_string()),
+            Some(current) if current == first => {}
+            Some(_) => return None,
+        }
+    }
+    root
+}
+
+/// Where a user-initiated extraction should write.
+///
+/// An archive with a single top-level file or folder extracts directly
+/// beside the archive — wrapping it in a folder named after the archive
+/// would only duplicate the root (`my_stuff/my_stuff/…`). Archives with
+/// several top-level entries keep the protective wrapper folder. The
+/// wrapper is also kept when the archive's top-level name already
+/// exists beside it, so extraction can never overwrite or merge into
+/// unrelated sibling files. Listing failures (e.g. an encrypted archive
+/// with no password yet) fall back to the wrapper.
+pub fn extraction_destination(archive: &Path, password: Option<&str>) -> PathBuf {
+    let parent = archive
+        .parent()
+        .map(|parent| parent.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let flattened = list(archive, password)
+        .ok()
+        .and_then(|info| single_top_level_name(&info.entries))
+        .is_some_and(|top| fs::symlink_metadata(parent.join(&top)).is_err());
+    if flattened {
+        return parent;
+    }
+    crate::ops::default_extract_dir(archive)
+}
+
 pub fn extract(
     path: &Path,
     destination: &Path,
@@ -851,6 +895,88 @@ mod tests {
         assert!(missing.is_empty());
         assert_eq!(missing.summary(), "Empty folder");
         assert_eq!(missing.parent().as_deref(), Some(""));
+    }
+
+    fn make_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        use ::zip::write::SimpleFileOptions;
+        use ::zip::{CompressionMethod, ZipWriter};
+        use std::io::Write;
+
+        let file = fs::File::create(path).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, data) in entries {
+            if name.ends_with('/') {
+                writer.add_directory(*name, options).unwrap();
+            } else {
+                writer.start_file(*name, options).unwrap();
+                writer.write_all(data).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn single_top_level_name_spots_one_root() {
+        let folder = ArchiveEntry::from_raw("my_stuff/");
+        let file = ArchiveEntry::from_raw("my_stuff/a.txt");
+        let deep = ArchiveEntry::from_raw("my_stuff/sub/b.txt");
+        assert_eq!(
+            single_top_level_name(&[folder, file, deep]).as_deref(),
+            Some("my_stuff")
+        );
+
+        let lone = ArchiveEntry::from_raw("readme.txt");
+        assert_eq!(
+            single_top_level_name(&[lone]).as_deref(),
+            Some("readme.txt")
+        );
+
+        let a = ArchiveEntry::from_raw("a.txt");
+        let b = ArchiveEntry::from_raw("b.txt");
+        assert_eq!(single_top_level_name(&[a, b]), None);
+        assert_eq!(single_top_level_name(&[]), None);
+    }
+
+    #[test]
+    fn extraction_destination_flattens_single_root_archives() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // One top-level folder matching the archive stem: extracting
+        // beside the archive must not invent `my_stuff/my_stuff/`.
+        let archive = dir.path().join("my_stuff.zip");
+        make_zip(
+            &archive,
+            &[
+                ("my_stuff/", b""),
+                ("my_stuff/a.txt", b"a"),
+                ("my_stuff/sub/b.txt", b"b"),
+            ],
+        );
+        assert_eq!(extraction_destination(&archive, None), dir.path());
+
+        // One top-level file: no wrapper folder either.
+        let single = dir.path().join("notes.zip");
+        make_zip(&single, &[("readme.txt", b"hi")]);
+        assert_eq!(extraction_destination(&single, None), dir.path());
+
+        // Several top-level entries keep the protective named folder.
+        let multi = dir.path().join("multi.zip");
+        make_zip(&multi, &[("a.txt", b"a"), ("b.txt", b"b")]);
+        assert_eq!(
+            extraction_destination(&multi, None),
+            dir.path().join("multi")
+        );
+
+        // Single root whose name is already taken beside the archive:
+        // fall back to a unique sibling folder rather than merging into
+        // or overwriting the existing item.
+        fs::create_dir(dir.path().join("clash")).unwrap();
+        let clash = dir.path().join("clash.zip");
+        make_zip(&clash, &[("clash/", b""), ("clash/a.txt", b"a")]);
+        let destination = extraction_destination(&clash, None);
+        assert_ne!(destination, dir.path());
+        assert_eq!(destination.parent(), Some(dir.path()));
     }
 
     #[test]

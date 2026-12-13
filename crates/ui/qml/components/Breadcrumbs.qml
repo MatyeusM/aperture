@@ -163,6 +163,11 @@ Item {
             onTriggered: root.controller.copyPath(crumbMenu.targetPath)
         }
         MenuItem {
+            text: qsTr("Open terminal here")
+            enabled: root.controller !== null
+            onTriggered: root.controller.openTerminalAt(crumbMenu.targetPath)
+        }
+        MenuItem {
             text: qsTr("Open in new window")
             enabled: root.controller !== null
             onTriggered: root.controller.openInNewInstance(crumbMenu.targetPath)

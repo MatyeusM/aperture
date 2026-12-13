@@ -98,6 +98,23 @@ ApplicationWindow {
         kind: browser.toastKind
     }
 
+    // App-wide busy cursor while a launch hand-off is in flight.
+    // Qt 6.12 has no Item/Window cursorShape in QML, and a Wayland
+    // client cannot set a session-wide cursor (the compositor takes
+    // the cursor from the surface under the pointer), so this
+    // pointer-transparent overlay is the closest equivalent: no
+    // buttons accepted, events propagate, only visible while a
+    // launched program still has no window (`browser.opening`).
+    MouseArea {
+        anchors.fill: parent
+        z: 1000
+        visible: browser.opening
+        hoverEnabled: true
+        acceptedButtons: Qt.NoButton
+        propagateComposedEvents: true
+        cursorShape: Theme.animations ? Qt.BusyCursor : Qt.WaitCursor
+    }
+
     DialogLayer {
         id: dialogs
         controller: browser

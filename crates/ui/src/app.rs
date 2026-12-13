@@ -58,7 +58,6 @@ pub mod qobject {
         #[qproperty(bool, sort_ascending)]
         #[qproperty(i32, theme_mode)]
         #[qproperty(bool, sidebar_visible)]
-        #[qproperty(bool, confirm_trash)]
         #[qproperty(bool, can_go_back)]
         #[qproperty(bool, can_go_forward)]
         #[qproperty(bool, can_go_up)]
@@ -68,6 +67,7 @@ pub mod qobject {
         #[qproperty(QString, toast)]
         #[qproperty(QString, toast_kind)]
         #[qproperty(bool, operation_busy)]
+        #[qproperty(bool, opening)]
         #[qproperty(f64, operation_progress)]
         #[qproperty(QString, operation_label)]
         #[qproperty(QString, properties_title)]
@@ -211,6 +211,9 @@ pub mod qobject {
 
         #[qinvokable]
         fn open_terminal(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn open_terminal_at(self: Pin<&mut Self>, path: QString);
 
         #[qinvokable]
         fn open_external(self: Pin<&mut Self>, path: QString);

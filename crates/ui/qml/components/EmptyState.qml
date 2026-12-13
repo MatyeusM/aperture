@@ -53,19 +53,45 @@ Item {
             spacing: Theme.spaceSm
             Layout.topMargin: Theme.spaceSm
 
+            // Same treatment as a primary dialog button (e.g. Move to
+            // trash): outlined accent + accent semibold text at rest,
+            // inverted to accent fill + dark text on hover, deepened
+            // when pressed. Hover only — no focus state inside tabs
+            // (decisions/0001).
             Button {
                 id: newFolderButton
+                // Not readonly: Behavior below needs a writable property.
+                property color labelColor: (newFolderButton.hovered || newFolderButton.down)
+                    ? Theme.accentText : Theme.accent
+
+                Behavior on labelColor {
+                    ColorAnimation { duration: Theme.duration(Theme.fastMs) }
+                }
+
                 text: qsTr("New folder")
                 activeFocusOnTab: false
                 font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBase
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.5
+                padding: 10
                 onClicked: root.requestNewFolder()
                 background: ChamferRect {
                     fill: newFolderButton.down ? Qt.darker(Theme.accent, 1.12)
-                        : newFolderButton.hovered ? Qt.lighter(Theme.accent, 1.12) : Theme.accent
+                        : newFolderButton.hovered ? Theme.accent : Theme.surface
+                    edgeWidth: 2
+                    edgeColor: newFolderButton.down ? Qt.darker(Theme.accent, 1.12) : Theme.accent
                     cut: 0
                     cutBottomRight: 12
+
+                    Behavior on fill {
+                        ColorAnimation { duration: Theme.duration(Theme.fastMs) }
+                    }
+                    Behavior on edgeColor {
+                        ColorAnimation { duration: Theme.duration(Theme.fastMs) }
+                    }
                 }
-                palette.buttonText: Theme.accentText
+                palette.buttonText: newFolderButton.labelColor
             }
 
             Button {

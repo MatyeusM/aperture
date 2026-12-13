@@ -357,6 +357,13 @@ pub fn kind_for(path: &Path, is_dir: bool, metadata: &fs::Metadata) -> FileKind 
         return FileKind::DiskImage;
     }
 
+    // Windows programs run here via Wine (see `launch_executable`); they
+    // need no +x bit, and must not fall through to the desktop opener,
+    // which resolves `.exe` to an archiver on some systems.
+    if matches!(extension.as_str(), "exe" | "msi" | "bat" | "cmd" | "com") {
+        return FileKind::Executable;
+    }
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -489,6 +496,26 @@ mod tests {
         assert_eq!(entry.kind, FileKind::Desktop);
         assert_eq!(entry.icon, "application");
         assert_eq!(entry.custom_icon.as_deref(), Some(icon.as_path()));
+    }
+
+    #[test]
+    fn windows_programs_are_executables_without_x_bit() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["app.exe", "setup.msi", "run.bat", "tool.cmd", "UPPER.EXE"] {
+            let path = dir.path().join(name);
+            fs::write(&path, b"MZ").unwrap();
+            let metadata = fs::metadata(&path).unwrap();
+            assert_eq!(
+                kind_for(&path, false, &metadata),
+                FileKind::Executable,
+                "{name} should classify as executable"
+            );
+        }
+
+        let notes = dir.path().join("notes.txt");
+        fs::write(&notes, b"hi").unwrap();
+        let metadata = fs::metadata(&notes).unwrap();
+        assert_eq!(kind_for(&notes, false, &metadata), FileKind::Text);
     }
 
     #[test]

@@ -43,7 +43,6 @@ pub struct AppControllerRust {
     pub(crate) sort_ascending: bool,
     pub(crate) theme_mode: i32,
     pub(crate) sidebar_visible: bool,
-    pub(crate) confirm_trash: bool,
     pub(crate) can_go_back: bool,
     pub(crate) can_go_forward: bool,
     pub(crate) can_go_up: bool,
@@ -53,6 +52,7 @@ pub struct AppControllerRust {
     pub(crate) toast: QString,
     pub(crate) toast_kind: QString,
     pub(crate) operation_busy: bool,
+    pub(crate) opening: bool,
     pub(crate) operation_progress: f64,
     pub(crate) operation_label: QString,
     pub(crate) properties_title: QString,
@@ -67,6 +67,15 @@ pub struct AppControllerRust {
     /// sequence is no longer the latest must not clear the busy state
     /// or reload/toast over a newer operation.
     pub(crate) op_generation: Arc<AtomicU64>,
+    /// Launches handed to the OS whose window has not appeared yet;
+    /// `opening` (the busy-cursor property) is true while this is > 0.
+    /// Counted rather than sequenced so overlapping launches and later
+    /// unrelated operations cannot leave the cursor stuck busy.
+    pub(crate) pending_openings: usize,
+    /// A watcher-triggered reload arrived while `opening`; run one
+    /// catch-up reload when the last launch clears instead of
+    /// rescanning (and resetting counts) on every watcher tick.
+    pub(crate) watcher_deferred: bool,
     pub(crate) job: Option<std::sync::Arc<aperture_core::ops::Job>>,
     pub(crate) selection_paths: std::collections::HashSet<std::path::PathBuf>,
     pub(crate) current: PathBuf,
@@ -135,7 +144,6 @@ impl Default for AppControllerRust {
                 ThemeMode::Light => 2,
             },
             sidebar_visible: settings.sidebar_visible,
-            confirm_trash: settings.confirm_trash,
             can_go_back: false,
             can_go_forward: false,
             can_go_up: current.parent().is_some(),
@@ -145,6 +153,7 @@ impl Default for AppControllerRust {
             toast: QString::default(),
             toast_kind: QString::from("info"),
             operation_busy: false,
+            opening: false,
             operation_progress: -1.0,
             operation_label: QString::default(),
             properties_title: QString::default(),
@@ -155,6 +164,8 @@ impl Default for AppControllerRust {
             settings_watcher: None,
             settings_watch_gen: Arc::new(AtomicU64::new(0)),
             op_generation: Arc::new(AtomicU64::new(0)),
+            pending_openings: 0,
+            watcher_deferred: false,
             job: None,
             selection_paths: std::collections::HashSet::new(),
             current,

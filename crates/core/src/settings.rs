@@ -69,7 +69,6 @@ pub struct Settings {
     pub sort_ascending: bool,
     pub theme: ThemeMode,
     pub sidebar_visible: bool,
-    pub confirm_trash: bool,
     pub animations: bool,
     pub icon_size: u32,
     /// How often each sidebar place has been opened, keyed by place id.
@@ -88,7 +87,6 @@ impl Default for Settings {
             sort_ascending: true,
             theme: ThemeMode::System,
             sidebar_visible: true,
-            confirm_trash: true,
             animations: true,
             icon_size: 96,
             place_usage: BTreeMap::new(),

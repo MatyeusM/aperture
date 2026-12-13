@@ -61,6 +61,13 @@ Item {
         // of the current view.
         function onPathChanged() {
             selection.clear();
+            // Inline rename/new-folder edits belong to this directory too.
+            // Their editors live in per-folder delegates; navigating away
+            // (e.g. a sidebar click mid-rename) destroys them without
+            // their cancel signals, which would leave editingPath /
+            // editingNewFolder set and every browser shortcut — Delete,
+            // Ctrl+L, Ctrl+A — disabled until restart.
+            root.cancelEdit();
         }
     }
 
@@ -368,12 +375,15 @@ Item {
                 root.requestRestore(paths);
         } }
         MenuItem { text: qsTr("Rename"); visible: !(root.controller && root.controller.isTrash); onTriggered: root.startRename(fileMenu.targetPath) }
-        // Selection stays intact until the confirmation is accepted;
-        // clearing it here destroyed the user's selection even on Cancel.
+        // Moving to trash is reversible, so it happens immediately with
+        // no confirmation (only permanent deletion asks). Selection is
+        // cleared here because the items are leaving this folder.
         MenuItem { text: qsTr("Move to trash"); visible: !(root.controller && root.controller.isTrash); onTriggered: {
             var paths = visiblePaths();
-            if (paths.length)
-                root.requestDelete(paths, false);
+            if (paths.length && root.controller) {
+                root.controller.trashPaths(paths);
+                selection.clear();
+            }
         } }
         MenuItem { text: qsTr("Delete permanently"); onTriggered: {
             var paths = visiblePaths();
@@ -503,15 +513,11 @@ Item {
         var paths = visiblePaths();
         if (!paths.length || !root.controller)
             return;
-        // Same path as the context menu: honor the confirmation setting
-        // instead of trashing immediately. Selection is cleared when the
-        // deletion is accepted (Main.onDeleteAccepted), not here.
-        if (root.controller.confirmTrash) {
-            root.requestDelete(paths, false);
-        } else {
-            root.controller.trashPaths(paths);
-            selection.clear();
-        }
+        // Trashing is reversible (restore from Trash), so do it at
+        // once — confirmations are reserved for irreversible actions
+        // (permanent delete, empty trash).
+        root.controller.trashPaths(paths);
+        selection.clear();
     }
 
     function deleteSelection() {

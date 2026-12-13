@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 import Aperture 1.0
 
 // Rows are real ListView items with variable heights, each holding a row of
@@ -141,7 +142,12 @@ ListView {
             root.controller.openRow(root.currentIndex);
     }
 
-    delegate: Row {
+    // RowLayout + fillHeight: every cell in a row stretches to the
+    // tallest cell's height (like CSS grid row sizing), so hover and
+    // selection boxes match across the row. Cell content stays
+    // top-anchored (icon bottom, then first name line), so anchors
+    // don't move when a long neighbour grows the row.
+    delegate: RowLayout {
         id: row
         property int rowIndex: index
         spacing: 0
@@ -154,7 +160,8 @@ ListView {
 
             delegate: FileGridCell {
                 itemCount: root.cellValue(row.rowIndex * root.columnCount + index, "itemCount")
-                width: root.gridCellWidth
+                Layout.preferredWidth: root.gridCellWidth
+                Layout.fillHeight: true
                 flatIndex: row.rowIndex * root.columnCount + index
                 modelRevision: root.controller ? root.controller.dataRevision : 0
                 view: root

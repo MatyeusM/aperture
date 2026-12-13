@@ -1,8 +1,12 @@
 //! File operations invoked by the browser toolbar and context menus.
 
 use core::pin::Pin;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use aperture_core::error::FsError;
 use cxx_qt::{CxxQtType, Threading};
@@ -217,25 +221,22 @@ impl AppController {
 
     pub fn open_terminal(self: Pin<&mut Self>) {
         let dir = self.current.clone();
-        self.spawn_op(move || aperture_core::ops::open_terminal(&dir), None, false);
+        self.spawn_open_op(move || aperture_core::ops::open_terminal_pid(&dir).map(Some));
+    }
+
+    pub fn open_terminal_at(self: Pin<&mut Self>, path: QString) {
+        let dir = PathBuf::from(path.to_string());
+        self.spawn_open_op(move || aperture_core::ops::open_terminal_pid(&dir).map(Some));
     }
 
     pub fn open_external(self: Pin<&mut Self>, path: QString) {
         let path = PathBuf::from(path.to_string());
-        self.spawn_op(
-            move || aperture_core::ops::open_external(&path),
-            None,
-            false,
-        );
+        self.spawn_open_op(move || aperture_core::ops::open_external(&path).map(|()| None));
     }
 
     pub fn open_in_new_instance(self: Pin<&mut Self>, path: QString) {
         let path = PathBuf::from(path.to_string());
-        self.spawn_op(
-            move || aperture_core::ops::open_in_new_instance(&path),
-            None,
-            false,
-        );
+        self.spawn_open_op(move || aperture_core::ops::open_in_new_instance_pid(&path).map(Some));
     }
 
     pub fn show_properties(self: Pin<&mut Self>, path: QString) {
@@ -278,7 +279,7 @@ impl AppController {
     ) where
         F: FnOnce() -> Result<(), FsError> + Send + 'static,
     {
-        self.spawn_op_with(op, success, reload, false);
+        self.spawn_op_with(move || op().map(|()| None), success, reload, false, false);
     }
 
     /// An operation that also changes what the Trash place should show.
@@ -286,7 +287,20 @@ impl AppController {
     where
         F: FnOnce() -> Result<(), FsError> + Send + 'static,
     {
-        self.spawn_op_with(op, success, true, true);
+        self.spawn_op_with(move || op().map(|()| None), success, true, true, false);
+    }
+
+    /// Launch/hand off to an external program. Marks `opening` (busy
+    /// cursor) until a window from the launch appears, the process
+    /// tree exits, or a timeout passes (see `wait_for_window`); on
+    /// compositors we cannot query, until the spawn returns. `op`
+    /// returns the spawned PID when it has one (`None` for `xdg-open`
+    /// hand-offs, tracked by new-window/title-change instead).
+    pub(crate) fn spawn_open_op<F>(self: Pin<&mut Self>, op: F)
+    where
+        F: FnOnce() -> Result<Option<u32>, FsError> + Send + 'static,
+    {
+        self.spawn_op_with(op, None, false, false, true);
     }
 
     fn spawn_op_with<F>(
@@ -295,24 +309,64 @@ impl AppController {
         success: Option<&'static str>,
         reload: bool,
         trash: bool,
+        opening: bool,
     ) where
-        F: FnOnce() -> Result<(), FsError> + Send + 'static,
+        F: FnOnce() -> Result<Option<u32>, FsError> + Send + 'static,
     {
+        if opening {
+            self.as_mut().rust_mut().pending_openings += 1;
+            self.as_mut().set_opening(true);
+        }
         let thread = self.as_ref().qt_thread();
         let op_generation = self.as_mut().rust_mut().op_generation.clone();
         let seq = op_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         std::thread::spawn(move || {
-            let _guard = FILE_OP_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(op))
-                .unwrap_or_else(|_| Err(FsError::message("The operation failed unexpectedly")));
+            // Snapshot windows immediately before the spawn (still under
+            // the lock, so the gap stays minimal), run the operation,
+            // then release the lock before waiting for the window —
+            // file operations must not queue behind a slow-starting app.
+            let (before, result) = {
+                let _guard = FILE_OP_LOCK
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let before = if opening { hyprland_windows() } else { None };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(op))
+                    .unwrap_or_else(|_| Err(FsError::message("The operation failed unexpectedly")));
+                (before, result)
+            };
+            match (&before, &result) {
+                (Some(before), Ok(pid)) if opening => wait_for_window(before, *pid),
+                _ => {}
+            }
             let _ = thread.queue(move |mut object| {
+                if opening {
+                    // Decrement even for superseded launches: the count
+                    // tracks launches in flight, not the latest operation.
+                    let pending = {
+                        let mut rust = object.as_mut().rust_mut();
+                        rust.pending_openings = rust.pending_openings.saturating_sub(1);
+                        rust.pending_openings
+                    };
+                    object.as_mut().set_opening(pending > 0);
+                    if pending == 0 {
+                        // Watcher reloads deferred during the launch:
+                        // run one catch-up pass now that it is over.
+                        let deferred = {
+                            let mut rust = object.as_mut().rust_mut();
+                            let deferred = rust.watcher_deferred;
+                            rust.watcher_deferred = false;
+                            deferred
+                        };
+                        if deferred {
+                            object.as_mut().quiet_reload();
+                        }
+                    }
+                }
                 if op_generation.load(std::sync::atomic::Ordering::SeqCst) != seq {
                     return; // a newer operation owns feedback/reload now
                 }
                 match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         if let Some(message) = success {
                             object
                                 .as_mut()
@@ -332,5 +386,199 @@ impl AppController {
                 }
             });
         });
+    }
+}
+
+/// One toplevel as reported by Hyprland's IPC (`j/clients`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WinSnap {
+    address: String,
+    pid: u32,
+    title: String,
+}
+
+/// Current toplevels via the Hyprland IPC socket, or `None` when not
+/// running under Hyprland (or the query fails). Callers fall back to
+/// spawn-return timing there.
+fn hyprland_windows() -> Option<Vec<WinSnap>> {
+    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    let path = PathBuf::from(runtime)
+        .join("hypr")
+        .join(signature)
+        .join(".socket.sock");
+    let mut stream = UnixStream::connect(path).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .ok()?;
+    stream.write_all(b"j/clients").ok()?;
+    let mut buf = String::new();
+    let mut chunk = [0u8; 65536];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.push_str(&String::from_utf8_lossy(&chunk[..n])),
+            Err(_) => break,
+        }
+    }
+    if buf.trim().is_empty() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(&buf).ok()?;
+    let items = value.as_array()?;
+    let mut windows = Vec::new();
+    for item in items {
+        let (Some(address), Some(pid), Some(title)) = (
+            item.get("address").and_then(|v| v.as_str()),
+            item.get("pid").and_then(|v| v.as_u64()),
+            item.get("title").and_then(|v| v.as_str()),
+        ) else {
+            continue;
+        };
+        windows.push(WinSnap {
+            address: address.to_string(),
+            pid: pid as u32,
+            title: title.to_string(),
+        });
+    }
+    Some(windows)
+}
+
+/// Did a window start since the snapshot? A new toplevel address, or an
+/// existing window whose title changed — the latter is how
+/// single-instance viewers (PDF readers, browsers) show a file they
+/// opened in the window they already had.
+fn window_started(before: &[WinSnap], now: &[WinSnap]) -> bool {
+    now.iter()
+        .any(|w| match before.iter().find(|b| b.address == w.address) {
+            None => true,
+            Some(b) => b.title != w.title,
+        })
+}
+
+/// `root` plus every descendant in a pid→ppid map, including anything
+/// already in `seed` (processes reparented mid-launch, e.g. Wine's
+/// preloader forks, stay tracked once seen).
+fn descendants_in_map(root: u32, seed: &HashSet<u32>, ppid: &HashMap<u32, u32>) -> HashSet<u32> {
+    let mut result: HashSet<u32> = seed.iter().copied().collect();
+    result.insert(root);
+    loop {
+        let mut grew = false;
+        for (pid, parent) in ppid {
+            if result.contains(parent) && result.insert(*pid) {
+                grew = true;
+            }
+        }
+        if !grew {
+            return result;
+        }
+    }
+}
+
+fn descendant_pids(root: u32, seed: &HashSet<u32>) -> HashSet<u32> {
+    let mut ppid: HashMap<u32, u32> = HashMap::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                continue;
+            };
+            // comm is parenthesized and may contain spaces/parens; the
+            // fields after the final ')' are state, ppid, …
+            let Some((_, rest)) = stat.rsplit_once(')') else {
+                continue;
+            };
+            let mut fields = rest.split_whitespace();
+            let _state = fields.next();
+            if let Some(parent) = fields.next().and_then(|s| s.parse().ok()) {
+                ppid.insert(pid, parent);
+            }
+        }
+    }
+    descendants_in_map(root, seed, &ppid)
+}
+
+/// Wait until the launched program shows a window, its process tree
+/// exits, or a timeout passes. Direct launches (PID known) get longer
+/// to start (Wine prefix work, games); `xdg-open` hand-offs are capped
+/// sooner because existing-window reuse there may never produce a new
+/// toplevel — title changes usually reveal it quickly, and the timeout
+/// is the backstop.
+fn wait_for_window(before: &[WinSnap], pid: Option<u32>) {
+    let timeout = if pid.is_some() {
+        Duration::from_secs(20)
+    } else {
+        Duration::from_secs(10)
+    };
+    let deadline = Instant::now() + timeout;
+    let mut seen: HashSet<u32> = pid.into_iter().collect();
+    loop {
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        let Some(now) = hyprland_windows() else {
+            return;
+        };
+        if window_started(before, &now) {
+            return;
+        }
+        if let Some(root) = pid {
+            seen.extend(descendant_pids(root, &seen));
+            if now.iter().any(|w| seen.contains(&w.pid)) {
+                return;
+            }
+            if !seen
+                .iter()
+                .any(|p| Path::new(&format!("/proc/{p}")).exists())
+            {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn win(address: &str, pid: u32, title: &str) -> WinSnap {
+        WinSnap {
+            address: address.to_string(),
+            pid,
+            title: title.to_string(),
+        }
+    }
+
+    #[test]
+    fn new_window_or_title_change_means_started() {
+        let before = vec![win("0x1", 10, "Term"), win("0x2", 20, "Doc")];
+        // Nothing changed.
+        assert!(!window_started(&before, &before));
+        // New toplevel.
+        let mut now = before.clone();
+        now.push(win("0x3", 30, "New App"));
+        assert!(window_started(&before, &now));
+        // Existing window reused: title changed to the opened file.
+        let now = vec![win("0x1", 10, "Term"), win("0x2", 20, "handbook.pdf")];
+        assert!(window_started(&before, &now));
+        // Unrelated same windows: no change.
+        let now = vec![win("0x2", 20, "Doc"), win("0x1", 10, "Term")];
+        assert!(!window_started(&before, &now));
+    }
+
+    #[test]
+    fn descendants_follow_the_tree_and_seed() {
+        // 100 (launcher) -> 101 (wine) -> 102 (app); 200 is unrelated.
+        // 101 was already seen before its parent was reparented away.
+        let ppid: HashMap<u32, u32> = [(101, 100), (102, 101), (200, 1)].into_iter().collect();
+        let seed: HashSet<u32> = [101].into_iter().collect();
+        let found = descendants_in_map(100, &seed, &ppid);
+        assert!(found.contains(&100));
+        assert!(found.contains(&101));
+        assert!(found.contains(&102));
+        assert!(!found.contains(&200));
     }
 }

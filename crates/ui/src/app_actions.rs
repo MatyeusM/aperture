@@ -167,7 +167,6 @@ impl AppController {
             .set_sort_key(sort_key_index(settings.sort_key));
         self.as_mut().set_sort_ascending(settings.sort_ascending);
         self.as_mut().set_sidebar_visible(settings.sidebar_visible);
-        self.as_mut().set_confirm_trash(settings.confirm_trash);
         self.as_mut().set_theme_mode(match settings.theme {
             ThemeMode::Dark => 1,
             ThemeMode::Light => 2,
@@ -186,7 +185,16 @@ impl AppController {
 
     /// A watcher event: re-list off-thread and only touch the model if the
     /// folder really changed. Writing to a log file then causes no flicker.
-    pub fn quiet_reload(self: Pin<&mut Self>) {
+    /// While a launch is in flight (`opening`), reloads are deferred
+    /// instead: the starting app's temp/log writes would otherwise
+    /// retrigger a full rescan (counts reset, then stream back) every
+    /// watcher tick. One catch-up reload runs when the last launch
+    /// clears (see `spawn_op_with`).
+    pub fn quiet_reload(mut self: Pin<&mut Self>) {
+        if self.opening {
+            self.as_mut().rust_mut().watcher_deferred = true;
+            return;
+        }
         let path = self.current.clone();
         let options = self.options.clone();
         let previous = self.entries.clone();
@@ -203,7 +211,17 @@ impl AppController {
                 ))
             });
             let changed = match listing {
-                Ok(listing) => !aperture_core::listing::same_listing(&previous, &listing.entries),
+                Ok(listing) => {
+                    // `same_listing` compares rendered per-entry values;
+                    // the status-bar total is rendered from the sum, so
+                    // compare its displayed form too (many small growths
+                    // can cross a boundary without any single entry's
+                    // displayed size changing).
+                    let previous_total: u64 = previous.iter().map(|entry| entry.size).sum();
+                    !aperture_core::listing::same_listing(&previous, &listing.entries)
+                        || aperture_core::entry::human_size(previous_total)
+                            != aperture_core::entry::human_size(listing.total_size)
+                }
                 Err(_) => true,
             };
             if !changed {
@@ -327,18 +345,13 @@ impl AppController {
         } else {
             let target = PathBuf::from(text);
             if is_executable {
-                self.as_mut().spawn_op(
-                    move || aperture_core::ops::launch_executable(&target),
-                    None,
-                    false,
-                );
+                self.as_mut().spawn_open_op(move || {
+                    aperture_core::ops::launch_executable_pid(&target).map(Some)
+                });
                 return;
             }
-            self.as_mut().spawn_op(
-                move || aperture_core::ops::open_external(&target),
-                None,
-                false,
-            );
+            self.as_mut()
+                .spawn_open_op(move || aperture_core::ops::open_external(&target).map(|()| None));
         }
     }
 

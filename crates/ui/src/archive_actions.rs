@@ -148,7 +148,8 @@ impl ArchiveModel {
         self.extract_archive(path, false);
     }
 
-    /// Extract a browser row into a uniquely named folder beside the archive.
+    /// Extract a browser row beside the archive (see
+    /// `archive::extraction_destination` for the single-root rule).
     pub fn extract_here(self: Pin<&mut Self>, path: cxx_qt_lib::QString) {
         self.extract_archive(PathBuf::from(path.to_string()), true);
     }
@@ -165,7 +166,8 @@ impl ArchiveModel {
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let destination = aperture_core::ops::default_extract_dir(&path);
+                let destination =
+                    aperture_core::archive::extraction_destination(&path, password.as_deref());
                 aperture_core::archive::extract(&path, &destination, password.as_deref())
                     .map(|report| (destination, report))
             }))

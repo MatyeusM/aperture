@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use crate::entry::FileEntry;
+use crate::entry::{FileEntry, format_modified, human_size};
 use crate::error::FsError;
 use crate::sort::{SortKey, sort_entries};
 
@@ -317,8 +317,17 @@ pub fn item_count_bounded(
     count
 }
 
-/// Whether two listings describe the same folder contents. Used to avoid a
-/// model reset when a re-read finds nothing changed.
+/// Whether two listings would render identically. Used to avoid a
+/// model reset when a re-read finds nothing *visible* changed: a log
+/// file growing within the same displayed size ("1.7 KiB" → "1.7 KiB")
+/// or written within the same displayed minute must not churn the
+/// whole listing (counts resetting, folder counts blanking out).
+/// Reordering still counts as a change, since zip comparison then
+/// mismatches on path. `item_count` is deliberately not compared:
+/// fresh re-reads always have `None` while displayed entries carry
+/// counts from the background pass, so comparing would report every
+/// folder listing as changed forever; counts refresh on the next
+/// real reload.
 pub fn same_listing(a: &[FileEntry], b: &[FileEntry]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -327,15 +336,14 @@ pub fn same_listing(a: &[FileEntry], b: &[FileEntry]) -> bool {
         left.path == right.path
             && left.name == right.name
             && left.is_dir == right.is_dir
-            && left.size == right.size
-            && left.modified == right.modified
+            && human_size(left.size) == human_size(right.size)
+            && format_modified(left.modified) == format_modified(right.modified)
             && left.kind == right.kind
             && left.icon == right.icon
             && left.description == right.description
             && left.hidden == right.hidden
             && left.custom_icon == right.custom_icon
             && left.is_symlink == right.is_symlink
-            && left.item_count == right.item_count
     })
 }
 
@@ -425,6 +433,25 @@ mod tests {
         std::fs::write(dir.path().join("c.txt"), b"new").unwrap();
         let third = read_directory(dir.path(), &ListingOptions::default()).unwrap();
         assert!(!same_listing(&first.entries, &third.entries));
+    }
+
+    #[test]
+    fn size_growth_within_same_rendered_size_is_not_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log.txt");
+        fs::write(&log, vec![0u8; 1700]).unwrap();
+        let first = read_directory(dir.path(), &ListingOptions::default()).unwrap();
+
+        // 1700 -> 1710 bytes still renders "1.7 KiB": no visible change,
+        // so a watcher-triggered re-read must not reset the listing.
+        fs::write(&log, vec![0u8; 1710]).unwrap();
+        let second = read_directory(dir.path(), &ListingOptions::default()).unwrap();
+        assert!(same_listing(&first.entries, &second.entries));
+
+        // Crossing into "2.9 KiB" is visible and must reload.
+        fs::write(&log, vec![0u8; 3000]).unwrap();
+        let third = read_directory(dir.path(), &ListingOptions::default()).unwrap();
+        assert!(!same_listing(&second.entries, &third.entries));
     }
 
     #[test]
