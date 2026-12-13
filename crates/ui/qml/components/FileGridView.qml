@@ -23,8 +23,15 @@ ListView {
     property bool marqueeCtrl: false
     property bool marqueeMoved: false
 
-    readonly property int gridCellWidth: (root.controller ? root.controller.iconSize : 96) + 72
-    readonly property int columnCount: Math.max(1, Math.floor(root.width / gridCellWidth))
+    // CSS-grid-style tracks: the column count comes from the minimum
+    // cell width, then tracks stretch to fill the viewport width
+    // (capped by construction at <2x the minimum, <=1.33x at our
+    // minimum window width). No dead space on the right, and longer
+    // names get room instead of truncating.
+    readonly property int minCellWidth: (root.controller ? root.controller.iconSize : 96) + 72
+    readonly property int columnCount: Math.max(1, Math.floor(root.width / minCellWidth))
+    readonly property int gridCellWidth: root.width > 0
+        ? Math.floor(root.width / columnCount) : minCellWidth
     readonly property int rowCount: root.controller
         ? Math.ceil(root.controller.visibleCount / root.columnCount) : 0
     // Real rows grow with wrapped names, but this one-line bound is the
