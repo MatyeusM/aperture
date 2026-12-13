@@ -168,7 +168,7 @@ ApplicationWindow {
         // unreliable for TextField internals: it missed the path field
         // while editing and stayed stuck after Escape hid it.
         return browserPage.editingPath !== "" || browserPage.editingNewFolder
-            || browserPage.pathEditing;
+            || browserPage.editingNewFile || browserPage.pathEditing;
     }
 
     // Modal dialogs own the keyboard (decisions/0001 exception): tab
@@ -181,7 +181,7 @@ ApplicationWindow {
         return TabsModel.activeKind === "browser"
             && !window.isDialogOpen()
             && !browserPage.editingPath && !browserPage.editingNewFolder
-            && !browserPage.pathEditing;
+            && !browserPage.editingNewFile && !browserPage.pathEditing;
     }
 
     function goPlace(index) {

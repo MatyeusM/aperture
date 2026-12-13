@@ -13,7 +13,15 @@ ListView {
     property var contextMenu: null
     property string editingPath: ""
     property bool editingNewFolder: false
+    property bool editingNewFile: false
     property int currentIndex: -1
+
+    // Rubber-band selection state (content coordinates).
+    property var marqueeStart: null
+    property var marqueeBase: []
+    property bool marqueeActive: false
+    property bool marqueeCtrl: false
+    property bool marqueeMoved: false
 
     readonly property int gridCellWidth: (root.controller ? root.controller.iconSize : 96) + 72
     readonly property int columnCount: Math.max(1, Math.floor(root.width / gridCellWidth))
@@ -27,6 +35,7 @@ ListView {
 
     signal renameCommitted(string path, string name)
     signal newFolderCommitted(string name)
+    signal newFileCommitted(string name)
     signal editCanceled()
 
     function cellValue(index, field) {
@@ -87,6 +96,61 @@ ListView {
         snapAnim.to = root.snapTargetY;
         root.snapping = true;
         snapAnim.restart();
+    }
+
+    // Flat index of the cell at a content point, or -1 over empty area.
+    // Flickable.itemAt returns the deepest item: a cell (flatIndex) or
+    // the row delegate (rowIndex + column by x).
+    function cellAt(pt) {
+        var item = root.itemAt(pt.x, pt.y);
+        if (!item)
+            return -1;
+        if (item.flatIndex !== undefined)
+            return item.flatIndex;
+        if (item.rowIndex === undefined || !root.controller)
+            return -1;
+        var col = Math.floor(pt.x / root.gridCellWidth);
+        var count = Math.min(root.columnCount,
+                             root.controller.visibleCount - item.rowIndex * root.columnCount);
+        return (col >= 0 && col < count) ? item.rowIndex * root.columnCount + col : -1;
+    }
+
+    // Flat indices whose cells intersect a content-space rect. Only
+    // realised (visible) row delegates are iterated, so this stays cheap.
+    function marqueeIndices(rect) {
+        var out = [];
+        if (!root.controller)
+            return out;
+        var children = root.contentItem.data;
+        for (var i = 0; i < children.length; i++) {
+            var row = children[i];
+            if (row.rowIndex === undefined || !row.height)
+                continue;
+            if (row.y + row.height < rect.y || row.y > rect.y + rect.h)
+                continue;
+            var count = Math.min(root.columnCount,
+                                 root.controller.visibleCount - row.rowIndex * root.columnCount);
+            for (var c = 0; c < count; c++) {
+                var cx = row.x + c * root.gridCellWidth;
+                if (cx + root.gridCellWidth < rect.x || cx > rect.x + rect.w)
+                    continue;
+                out.push(row.rowIndex * root.columnCount + c);
+            }
+        }
+        return out;
+    }
+
+    function applyMarquee(rect) {
+        if (!root.selection || !root.controller)
+            return;
+        var paths = root.marqueeCtrl ? root.marqueeBase.slice() : [];
+        var idxs = root.marqueeIndices(rect);
+        for (var i = 0; i < idxs.length; i++) {
+            var p = root.controller.rowPath(idxs[i]);
+            if (p && paths.indexOf(p) < 0)
+                paths.push(p);
+        }
+        root.selection.replaceSelection(paths);
     }
 
     function move(delta, extend) {
@@ -177,6 +241,8 @@ ListView {
 
     // Phantom first cell for creating a folder in place.
     Rectangle {
+        id: phantomBox
+        focus: true
         x: 4
         y: root.contentY + 4
         width: root.gridCellWidth
@@ -223,6 +289,11 @@ ListView {
                     if (visible) {
                         text = "";
                         forceActiveFocus();
+                    } else if (activeFocus) {
+                        // Hidden fields keep activeFocus and eat keys
+                        // (Delete/Home) meant for the view; hand focus
+                        // to the inert phantom box instead.
+                        phantomBox.forceActiveFocus();
                     }
                 }
 
@@ -246,6 +317,82 @@ ListView {
         }
     }
 
+    // Phantom first cell for creating a file in place. Starts empty;
+    // nothing is created until a name is committed (empty cancels).
+    Rectangle {
+        id: phantomFileBox
+        focus: true
+        x: 4
+        y: root.contentY + 4
+        width: root.gridCellWidth
+        height: 120
+        z: 10
+        visible: root.editingNewFile
+        color: Theme.selection
+
+        Column {
+            anchors.fill: parent
+            anchors.margins: 4
+            spacing: 4
+
+            Item {
+                width: parent.width
+                height: 56
+                AppIcon {
+                    anchors.centerIn: parent
+                    name: "file-outline"
+                    size: 48
+                    tint: Theme.text
+                }
+            }
+
+            TextField {
+                id: newFileField
+                width: parent.width
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBase
+                color: Theme.text
+                selectByMouse: true
+                activeFocusOnTab: false
+                horizontalAlignment: TextInput.AlignHCenter
+                Accessible.name: qsTr("New file name")
+                property bool committing: false
+
+                background: Rectangle {
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: newFileField.activeFocus ? Theme.focus : Theme.border
+                }
+
+                onVisibleChanged: {
+                    if (visible) {
+                        text = "";
+                        forceActiveFocus();
+                    } else if (activeFocus) {
+                        phantomFileBox.forceActiveFocus();
+                    }
+                }
+
+                Keys.onReturnPressed: commitNewFile()
+                Keys.onEscapePressed: root.editCanceled()
+                onActiveFocusChanged: {
+                    if (!activeFocus && !committing && visible)
+                        root.editCanceled();
+                }
+
+                function commitNewFile() {
+                    var value = text.trim();
+                    if (!value) {
+                        root.editCanceled();
+                        return;
+                    }
+                    committing = true;
+                    root.newFileCommitted(value);
+                }
+            }
+        }
+    }
+
     MouseArea {
         x: 0
         y: root.contentY
@@ -254,6 +401,103 @@ ListView {
         acceptedButtons: Qt.NoButton
         z: 2
 
+        onWheel: function(event) {
+            var delta = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y;
+            if (event.inverted)
+                delta = -delta;
+            if (delta === 0)
+                return;
+            root.scrollRows(delta > 0 ? -1 : 1);
+            event.accepted = true;
+        }
+    }
+
+    // Rubber-band selection rectangle (content coordinates).
+    Rectangle {
+        id: marqueeRect
+        visible: root.marqueeActive
+        z: 6
+        color: Qt.alpha(Theme.accent, 0.15)
+        border.color: Theme.accent
+        border.width: 1
+    }
+
+    // Rubber-band selection: presses on cells are declined so the
+    // cell's own MouseArea handles them (single select, item drag);
+    // presses on empty area start a marquee instead of scrolling.
+    // Wheel events are forwarded to the same kinetic scrolling as
+    // the wheel MouseArea above (this overlay sits over it).
+    MouseArea {
+        x: 0
+        y: 0
+        width: Math.max(root.contentWidth, root.width)
+        height: Math.max(root.contentHeight, root.height)
+        z: 7
+        acceptedButtons: Qt.LeftButton
+        enabled: !root.editingNewFolder && root.editingPath === ""
+        // A drag target is what stops Flickable from stealing the grab
+        // mid-drag (cells do the same for item drags). The target moves
+        // with the pointer, but onPositionChanged overwrites the
+        // rectangle geometry absolutely, so no double movement shows.
+        drag.target: marqueeRect
+        drag.threshold: 4
+
+        function rectFrom(pt) {
+            return {
+                x: Math.min(root.marqueeStart.x, pt.x),
+                y: Math.min(root.marqueeStart.y, pt.y),
+                w: Math.abs(pt.x - root.marqueeStart.x),
+                h: Math.abs(pt.y - root.marqueeStart.y)
+            };
+        }
+
+        onPressed: function(mouse) {
+            // Leave the scrollbar strip to the ScrollBar.
+            if (mouse.x >= root.width - 6) {
+                mouse.accepted = false;
+                return;
+            }
+            var pt = Qt.point(mouse.x, mouse.y);
+            if (root.cellAt(pt) >= 0) {
+                mouse.accepted = false;
+                return;
+            }
+            root.marqueeActive = true;
+            root.marqueeMoved = false;
+            root.marqueeCtrl = !!(mouse.modifiers & Qt.ControlModifier);
+            root.marqueeBase = (root.marqueeCtrl && root.selection)
+                ? root.selection.paths() : [];
+            root.marqueeStart = pt;
+            marqueeRect.x = pt.x;
+            marqueeRect.y = pt.y;
+            marqueeRect.width = 0;
+            marqueeRect.height = 0;
+        }
+        onPositionChanged: function(mouse) {
+            if (!root.marqueeActive || !(mouse.buttons & Qt.LeftButton))
+                return;
+            var pt = Qt.point(mouse.x, mouse.y);
+            if (Math.abs(pt.x - root.marqueeStart.x) > 4
+                || Math.abs(pt.y - root.marqueeStart.y) > 4)
+                root.marqueeMoved = true;
+            var rect = rectFrom(pt);
+            marqueeRect.x = rect.x;
+            marqueeRect.y = rect.y;
+            marqueeRect.width = rect.w;
+            marqueeRect.height = rect.h;
+            if (root.marqueeMoved)
+                root.applyMarquee(rect);
+        }
+        onReleased: function(mouse) {
+            if (!root.marqueeActive)
+                return;
+            root.marqueeActive = false;
+            if (!root.marqueeMoved && !root.marqueeCtrl && root.selection)
+                root.selection.clear();
+        }
+        onCanceled: {
+            root.marqueeActive = false;
+        }
         onWheel: function(event) {
             var delta = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y;
             if (event.inverted)

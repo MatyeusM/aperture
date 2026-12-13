@@ -5,6 +5,10 @@ import Aperture 1.0
 
 Item {
     id: root
+    // Focus holder of last resort: when the editor closes we move
+    // focus here explicitly, because a hidden TextField otherwise
+    // keeps activeFocus and silently eats keys like Delete/Home.
+    focus: true
 
     property var controller: null
     property string path: ""
@@ -53,6 +57,12 @@ Item {
         field.selectAll();
     }
 
+    function cancelEdit() {
+        if (root.controller)
+            root.controller.setFilter("");
+        root.editing = false;
+    }
+
     // The location editor doubles as the current-folder filter: text
     // that looks like a path (absolute, ~, or explicitly relative)
     // navigates/clears the filter; anything else filters the listing
@@ -68,6 +78,11 @@ Item {
             if (root.controller)
                 root.controller.setFilter("");
         }
+    }
+
+    onEditingChanged: {
+        if (!editing && field.activeFocus)
+            root.forceActiveFocus();
     }
 
     implicitHeight: 30
@@ -224,10 +239,14 @@ Item {
                 root.editing = false;
             }
         }
-        Keys.onEscapePressed: {
-            if (root.controller)
-                root.controller.setFilter("");
-            root.editing = false;
+        Keys.onEscapePressed: root.cancelEdit()
+        // Clicking (or otherwise focusing) anything else closes the
+        // editor, clearing any filter text it applied. Clicks that
+        // don't move focus are caught by BrowserPage's click-away
+        // catcher over the content area.
+        onActiveFocusChanged: {
+            if (!activeFocus && root.editing)
+                root.cancelEdit();
         }
     }
 }

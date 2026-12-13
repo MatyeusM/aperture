@@ -15,6 +15,8 @@ ItemDelegate {
     property string path: view ? view.cellValue(flatIndex, "path") : ""
     property bool isDir: view ? view.cellValue(flatIndex, "isDir") === "true" : false
     property bool isArchive: view ? view.cellValue(flatIndex, "isArchive") === "true" : false
+    property bool isImage: view ? view.cellValue(flatIndex, "isImage") === "true" : false
+    property bool isDesktop: view ? view.cellValue(flatIndex, "isDesktop") === "true" : false
     property string sizeLabel: view ? view.cellValue(flatIndex, "sizeLabel") : ""
     property string kindLabel: view ? view.cellValue(flatIndex, "kindLabel") : ""
     property string iconName: view ? view.cellValue(flatIndex, "iconName") : ""
@@ -258,7 +260,12 @@ ItemDelegate {
                 if (cell.contextMenu) {
                     cell.contextMenu.targetPath = cell.path;
                     cell.contextMenu.targetRow = cell.flatIndex;
+                    cell.contextMenu.targetIsDir = cell.isDir;
                     cell.contextMenu.targetIsArchive = cell.isArchive;
+                    cell.contextMenu.targetIsImage = cell.isImage;
+                    cell.contextMenu.targetIsDesktop = cell.isDesktop;
+                    cell.contextMenu.targetIsExecutable = cell.controller
+                        ? cell.controller.rowIsExecutable(cell.flatIndex) : false;
                     cell.contextMenu.popup();
                 }
             }

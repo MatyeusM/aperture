@@ -698,6 +698,13 @@ pub fn extraction_destination(archive: &Path, password: Option<&str>) -> PathBuf
     crate::ops::default_extract_dir(archive)
 }
 
+/// Write `sources` (files and folder trees) into a new ZIP archive at
+/// `destination`, which the caller chooses (see `ops::create_archive`
+/// for naming). Symlinks are skipped.
+pub fn create_archive(sources: &[PathBuf], destination: &Path) -> Result<(), ArchiveError> {
+    zip::create_archive(sources, destination)
+}
+
 pub fn extract(
     path: &Path,
     destination: &Path,

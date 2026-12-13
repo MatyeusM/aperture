@@ -229,6 +229,36 @@ impl AppController {
         self.spawn_open_op(move || aperture_core::ops::open_terminal_pid(&dir).map(Some));
     }
 
+    pub fn default_app_name(self: &AppController, path: QString) -> QString {
+        let path = PathBuf::from(path.to_string());
+        match aperture_core::desktop::default_app_name(&path) {
+            Some(name) => QString::from(name.as_str()),
+            None => QString::default(),
+        }
+    }
+
+    pub fn create_file_named(self: Pin<&mut Self>, name: QString) {
+        let parent = self.current.clone();
+        let name = name.to_string();
+        self.spawn_op(
+            move || aperture_core::ops::create_file_named(&parent, &name).map(|_| ()),
+            Some("File created"),
+            true,
+        );
+    }
+
+    pub fn create_archive(self: Pin<&mut Self>, paths: &QStringList) {
+        let paths = to_paths(paths);
+        if paths.is_empty() {
+            return;
+        }
+        self.spawn_op(
+            move || aperture_core::ops::create_archive(&paths).map(|_| ()),
+            Some("Archive created"),
+            true,
+        );
+    }
+
     pub fn open_external(self: Pin<&mut Self>, path: QString) {
         let path = PathBuf::from(path.to_string());
         self.spawn_open_op(move || aperture_core::ops::open_external(&path).map(|()| None));

@@ -116,6 +116,29 @@ QtObject {
         root.emitChanged();
     }
 
+    /// Replace the whole selection (rubber-band drag in the icon view).
+    /// Anchor lands on the first selected row for later shift-clicks.
+    function replaceSelection(paths) {
+        root.selected = {};
+        root.order = [];
+        for (var i = 0; i < paths.length; i++) {
+            if (paths[i] && !root.selected[paths[i]]) {
+                root.selected[paths[i]] = true;
+                root.order.push(paths[i]);
+            }
+        }
+        root.anchorRow = -1;
+        if (root.controller && root.order.length) {
+            for (var r = 0; r < root.controller.visibleCount; r++) {
+                if (root.controller.rowPath(r) === root.order[0]) {
+                    root.anchorRow = r;
+                    break;
+                }
+            }
+        }
+        root.emitChanged();
+    }
+
     function click(row, path, modifiers) {
         if ((modifiers & Qt.ShiftModifier) && root.anchorRow >= 0) {
             root.addRange(root.anchorRow, row);

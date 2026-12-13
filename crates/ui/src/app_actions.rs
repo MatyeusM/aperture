@@ -467,6 +467,11 @@ impl AppController {
             "path" => entry.path.to_string_lossy().into_owned(),
             "isDir" => entry.is_dir.to_string(),
             "isArchive" => (entry.kind == aperture_core::entry::FileKind::Archive).to_string(),
+            "isImage" => (entry.kind == aperture_core::entry::FileKind::Image).to_string(),
+            "isDesktop" => (entry.kind == aperture_core::entry::FileKind::Desktop).to_string(),
+            "isExecutable" => {
+                (entry.kind == aperture_core::entry::FileKind::Executable).to_string()
+            }
             "selected" => self.selection_paths.contains(&entry.path).to_string(),
             "sizeLabel" => {
                 if entry.is_dir {
@@ -515,6 +520,11 @@ impl AppController {
     pub fn row_is_executable(&self, row: i32) -> bool {
         self.entry_at(row)
             .is_some_and(|entry| entry.kind == aperture_core::entry::FileKind::Executable)
+    }
+
+    pub fn row_is_desktop(&self, row: i32) -> bool {
+        self.entry_at(row)
+            .is_some_and(|entry| entry.kind == aperture_core::entry::FileKind::Desktop)
     }
 
     pub fn open_row(mut self: Pin<&mut Self>, row: i32) {

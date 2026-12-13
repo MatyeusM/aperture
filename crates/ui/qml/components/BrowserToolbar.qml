@@ -28,6 +28,10 @@ RowLayout {
         crumbs.edit();
     }
 
+    function closePathEditor() {
+        crumbs.cancelEdit();
+    }
+
     function showSortMenu() {
         sortMenu.popup();
     }

@@ -44,6 +44,23 @@ pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, FsError> {
     Ok(target)
 }
 
+/// Create an empty file named `name` in `parent`. The caller supplies
+/// the name from its inline editor, so nothing is created until the
+/// user actually types one.
+pub fn create_file_named(parent: &Path, name: &str) -> Result<PathBuf, FsError> {
+    let name = validate_name(name)?;
+    let target = parent.join(name);
+    if taken(&target) {
+        return Err(FsError::AlreadyExists(target));
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|error| FsError::io(&target, error))?;
+    Ok(target)
+}
+
 pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, FsError> {
     let new_name = validate_name(new_name)?;
     let parent = path
@@ -366,6 +383,30 @@ pub fn default_extract_dir(archive: &Path) -> PathBuf {
 
     unique_path(&parent.join(stem))
         .unwrap_or_else(|_| parent.join(format!("{stem} (extracted {})", std::process::id())))
+}
+
+/// Zip `sources` into a new archive beside them and return its path.
+/// A single folder keeps its name (`sub/` → `sub.zip`); anything else
+/// (multiple items, a single file) becomes `Archive.zip`. The name is
+/// uniquified so an existing archive is never overwritten.
+pub fn create_archive(sources: &[PathBuf]) -> Result<PathBuf, FsError> {
+    let Some(first) = sources.first() else {
+        return Err(FsError::message("Nothing to archive"));
+    };
+    let parent = first.parent().unwrap_or_else(|| Path::new("."));
+    let name = if sources.len() == 1 && first.is_dir() {
+        let stem = first
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Archive".into());
+        format!("{stem}.zip")
+    } else {
+        "Archive.zip".to_string()
+    };
+    let destination = unique_path(&parent.join(name))?;
+    crate::archive::create_archive(sources, &destination)
+        .map_err(|error| FsError::message(error.to_string()))?;
+    Ok(destination)
 }
 
 /// A dangling symlink still occupies its name, so `exists()` is not enough.
@@ -801,6 +842,36 @@ mod tests {
         assert!(validate_name("a/b").is_err());
         assert!(validate_name("a\\b").is_err());
         assert_eq!(validate_name("  notes.txt  ").unwrap(), "notes.txt");
+    }
+
+    #[test]
+    fn creates_named_files_and_rejects_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let created = create_file_named(dir.path(), "hello.txt").unwrap();
+        assert_eq!(created.file_name().unwrap(), "hello.txt");
+        assert!(created.is_file());
+        assert_eq!(fs::metadata(&created).unwrap().len(), 0);
+        assert!(create_file_named(dir.path(), "hello.txt").is_err());
+        assert!(create_file_named(dir.path(), "..").is_err());
+        assert!(create_file_named(dir.path(), "  ").is_err());
+    }
+
+    #[test]
+    fn creates_archives_next_to_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("sub");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.txt"), b"a").unwrap();
+        let archive = create_archive(std::slice::from_ref(&folder)).unwrap();
+        assert_eq!(archive, dir.path().join("sub.zip"));
+        let info = crate::archive::list(&archive, None).unwrap();
+        assert!(info.entries.iter().any(|e| e.path == "sub/a.txt"));
+
+        let other = folder.join("other.txt");
+        fs::write(&other, b"o").unwrap();
+        let both = create_archive(&[folder.join("a.txt"), other]).unwrap();
+        assert_eq!(both, folder.join("Archive.zip"));
+        assert!(both.is_file());
     }
 
     #[test]

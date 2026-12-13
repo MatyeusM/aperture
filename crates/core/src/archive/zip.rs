@@ -48,6 +48,89 @@ pub fn list(path: &Path, format: ArchiveFormat) -> Result<ArchiveInfo, ArchiveEr
     Ok(ArchiveInfo::new(path, format, entries))
 }
 
+/// Write `sources` (files and folder trees) into a new ZIP archive.
+/// Symlinks are skipped rather than followed or stored. Duplicate
+/// archive names (same-named sources from different places) are
+/// uniquified with a ` (2)` suffix instead of overwriting.
+pub fn create_archive(sources: &[PathBuf], destination: &Path) -> Result<(), ArchiveError> {
+    let file = File::create(destination).map_err(|error| ArchiveError::io(destination, error))?;
+    let mut writer = zip::ZipWriter::new(file);
+    let mut seen: HashSet<String> = HashSet::new();
+    for source in sources {
+        let Some(base) = source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        else {
+            continue;
+        };
+        add_path(&mut writer, source, &base, &mut seen)?;
+    }
+    writer.finish()?;
+    Ok(())
+}
+
+fn unique_arc(arc: &str, seen: &HashSet<String>) -> String {
+    if !seen.contains(arc) {
+        return arc.to_string();
+    }
+    for index in 2.. {
+        let candidate = format!("{arc} ({index})");
+        if !seen.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn add_path(
+    writer: &mut zip::ZipWriter<File>,
+    path: &Path,
+    arc: &str,
+    seen: &mut HashSet<String>,
+) -> Result<(), ArchiveError> {
+    use std::io::Write as _;
+
+    let metadata = fs::symlink_metadata(path).map_err(|error| ArchiveError::io(path, error))?;
+    if metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    #[cfg(unix)]
+    let options = {
+        use std::os::unix::fs::PermissionsExt;
+        options.unix_permissions(metadata.permissions().mode() & 0o777)
+    };
+    if metadata.is_dir() {
+        let base_arc = unique_arc(arc, seen);
+        let dir_arc = format!("{base_arc}/");
+        seen.insert(dir_arc.clone());
+        writer.add_directory(&dir_arc, options)?;
+        let mut entries: Vec<_> = fs::read_dir(path)
+            .map_err(|error| ArchiveError::io(path, error))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| ArchiveError::io(path, error))?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let child_arc = format!("{}/{}", base_arc, entry.file_name().to_string_lossy());
+            add_path(writer, &entry.path(), &child_arc, seen)?;
+        }
+        writer
+            .flush()
+            .map_err(|error| ArchiveError::io(path, error))?;
+    } else if metadata.is_file() {
+        let arc = unique_arc(arc, seen);
+        seen.insert(arc.clone());
+        writer.start_file(&arc, options)?;
+        let mut input = File::open(path).map_err(|error| ArchiveError::io(path, error))?;
+        io::copy(&mut input, &mut *writer).map_err(|error| ArchiveError::io(path, error))?;
+        writer
+            .flush()
+            .map_err(|error| ArchiveError::io(path, error))?;
+    }
+    Ok(())
+}
+
 pub fn extract(
     path: &Path,
     destination: &Path,
@@ -301,6 +384,46 @@ mod tests {
         assert_eq!(
             fs::read_to_string(destination.join("root.txt")).unwrap(),
             "world"
+        );
+    }
+
+    #[test]
+    fn creates_and_roundtrips_an_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("myfolder");
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        fs::write(folder.join("a.txt"), b"alpha").unwrap();
+        fs::write(folder.join("sub/b.txt"), b"beta").unwrap();
+        let lone = dir.path().join("lone.txt");
+        fs::write(&lone, b"lone").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(folder.join("a.txt"), folder.join("link.txt")).unwrap();
+
+        let archive = dir.path().join("out.zip");
+        create_archive(&[folder.clone(), lone], &archive).unwrap();
+
+        let info = list(&archive, ArchiveFormat::Zip).unwrap();
+        let names: Vec<&str> = info.entries.iter().map(|e| e.path.as_str()).collect();
+        assert!(names.contains(&"myfolder/a.txt"), "{names:?}");
+        assert!(names.contains(&"myfolder/sub/b.txt"), "{names:?}");
+        assert!(names.contains(&"lone.txt"), "{names:?}");
+        // Symlinks are skipped, not stored or followed.
+        assert!(!names.iter().any(|n| n.contains("link.txt")), "{names:?}");
+
+        let destination = dir.path().join("roundtrip");
+        let report = extract(&archive, &destination, None).unwrap();
+        assert_eq!(report.files, 3);
+        assert_eq!(
+            fs::read_to_string(destination.join("myfolder/a.txt")).unwrap(),
+            "alpha"
+        );
+        assert_eq!(
+            fs::read_to_string(destination.join("myfolder/sub/b.txt")).unwrap(),
+            "beta"
+        );
+        assert_eq!(
+            fs::read_to_string(destination.join("lone.txt")).unwrap(),
+            "lone"
         );
     }
 

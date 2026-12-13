@@ -23,6 +23,7 @@ Item {
     property string selectedPath: selection.firstPath()
     property string editingPath: ""
     property bool editingNewFolder: false
+    property bool editingNewFile: false
     property bool pathEditing: toolbar.pathEditing
 
     SelectionState {
@@ -133,6 +134,7 @@ Item {
             spacing: 0
 
             Sidebar {
+                id: sidebar
                 Layout.fillHeight: true
                 controller: root.controller
                 onRequestEmptyTrash: root.requestEmptyTrash()
@@ -240,8 +242,10 @@ Item {
                         contextMenu: fileMenu
                         editingPath: root.editingPath
                         editingNewFolder: root.editingNewFolder
+                        editingNewFile: root.editingNewFile
                         onRenameCommitted: function(path, name) { root.commitRename(path, name) }
                         onNewFolderCommitted: function(name) { root.commitNewFolder(name) }
+                        onNewFileCommitted: function(name) { root.commitNewFile(name) }
                         onEditCanceled: root.cancelEdit()
                     }
 
@@ -252,8 +256,10 @@ Item {
                         contextMenu: fileMenu
                         editingPath: root.editingPath
                         editingNewFolder: root.editingNewFolder
+                        editingNewFile: root.editingNewFile
                         onRenameCommitted: function(path, name) { root.commitRename(path, name) }
                         onNewFolderCommitted: function(name) { root.commitNewFolder(name) }
+                        onNewFileCommitted: function(name) { root.commitNewFile(name) }
                         onEditCanceled: root.cancelEdit()
                     }
                 }
@@ -353,54 +359,159 @@ Item {
         }
     }
 
+    // Click-away for the location editor: presses over the content
+    // area close it (clearing its filter). Presses over the toolbar
+    // row (the field) and the sidebar are declined so those controls
+    // keep working in one click; they close the editor via focus
+    // loss / navigation instead.
+    MouseArea {
+        anchors.fill: parent
+        z: 40
+        visible: root.pathEditing
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPressed: function(mouse) {
+            var inToolbar = mouse.y < toolbar.height;
+            var inSidebar = sidebar.visible && mouse.x < sidebar.width;
+            if (inToolbar || inSidebar) {
+                mouse.accepted = false;
+                return;
+            }
+            toolbar.closePathEditor();
+        }
+    }
+
     AppMenu {
         id: fileMenu
         property string targetPath: ""
         property int targetRow: -1
+        property bool targetIsDir: false
         property bool targetIsArchive: false
+        property bool targetIsImage: false
+        property bool targetIsDesktop: false
+        property bool targetIsExecutable: false
+        readonly property bool isMulti: selection.count > 1
+        readonly property bool targetIsWindowsExe: /\.(exe|msi|bat|cmd|com)$/i.test(fileMenu.targetPath)
+        // Resolved when the target is set (views set it before popup).
+        // Windows programs run via Wine, so name that instead of the
+        // MIME default (which resolves .exe to an archiver).
+        readonly property string targetAppName: (root.controller && fileMenu.targetPath.length
+            && !fileMenu.targetIsDir && !fileMenu.targetIsArchive && !fileMenu.targetIsImage
+            && !fileMenu.targetIsDesktop)
+            ? (fileMenu.targetIsWindowsExe ? "Wine"
+                : !fileMenu.targetIsExecutable
+                    ? root.controller.defaultAppName(fileMenu.targetPath) : "")
+            : ""
 
-        // One verb: Open already dispatches (folder navigates, image/archive
-        // open viewer tabs, executable launches, everything else goes to
-        // the default application). A second near-identical item only
-        // added menu noise.
-        MenuItem { text: qsTr("Open"); onTriggered: root.controller.openRow(fileMenu.targetRow) }
-        MenuItem { text: qsTr("Extract here…"); visible: fileMenu.targetIsArchive; onTriggered: root.requestExtractHere(fileMenu.targetPath) }
+        // Folders and internally-opened kinds (image/archive viewers,
+        // launched executables and .desktop apps) keep the plain verb:
+        // Open already dispatches correctly for all of them.
+        MenuItem {
+            text: qsTr("Open")
+            visible: !fileMenu.isMulti && (fileMenu.targetIsDir || fileMenu.targetIsArchive
+                || fileMenu.targetIsImage || fileMenu.targetIsDesktop
+                || (fileMenu.targetIsExecutable && !fileMenu.targetIsWindowsExe))
+            // Invisible MenuItems still reserve height in this Qt
+            // version; collapse explicitly.
+            height: visible ? implicitHeight : 0
+            onTriggered: root.controller.openRow(fileMenu.targetRow)
+        }
+        MenuItem {
+            id: openWithItem
+            visible: !fileMenu.isMulti && !fileMenu.targetIsDir && !fileMenu.targetIsArchive
+                && !fileMenu.targetIsImage && !fileMenu.targetIsDesktop
+                && (fileMenu.targetIsWindowsExe || !fileMenu.targetIsExecutable)
+            height: visible ? implicitHeight : 0
+            onTriggered: root.controller.openRow(fileMenu.targetRow)
+            // App name in Medium weight, the rest of the label regular.
+            contentItem: Text {
+                text: fileMenu.targetAppName
+                    ? qsTr("Open with <span style=\"font-weight:500\">%1</span>").arg(
+                          fileMenu.targetAppName.replace(/&/g, "&amp;")
+                              .replace(/</g, "&lt;").replace(/>/g, "&gt;"))
+                    : qsTr("Open with default application")
+                textFormat: Text.RichText
+                font: openWithItem.font
+                color: openWithItem.highlighted ? Theme.accentText : Theme.text
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+        }
+        MenuItem {
+            text: qsTr("Open in New Window")
+            visible: !fileMenu.isMulti && fileMenu.targetIsDir
+            height: visible ? implicitHeight : 0
+            onTriggered: root.controller.openInNewInstance(fileMenu.targetPath)
+        }
+        MenuItem {
+            text: qsTr("Extract here…")
+            visible: !fileMenu.isMulti && fileMenu.targetIsArchive
+            height: visible ? implicitHeight : 0
+            onTriggered: root.requestExtractHere(fileMenu.targetPath)
+        }
         MenuSeparator {}
         MenuItem { text: qsTr("Cut"); onTriggered: root.controller.copyPaths(visiblePaths(), true) }
         MenuItem { text: qsTr("Copy"); onTriggered: root.controller.copyPaths(visiblePaths(), false) }
         MenuSeparator {}
-        MenuItem { text: qsTr("Restore"); visible: root.controller && root.controller.isTrash; onTriggered: {
-            var paths = visiblePaths();
-            if (paths.length)
-                root.requestRestore(paths);
-        } }
-        MenuItem { text: qsTr("Rename"); visible: !(root.controller && root.controller.isTrash); onTriggered: root.startRename(fileMenu.targetPath) }
         // Moving to trash is reversible, so it happens immediately with
         // no confirmation (only permanent deletion asks). Selection is
         // cleared here because the items are leaving this folder.
-        MenuItem { text: qsTr("Move to trash"); visible: !(root.controller && root.controller.isTrash); onTriggered: {
+        MenuItem { text: qsTr("Move to trash"); visible: !(root.controller && root.controller.isTrash); height: visible ? implicitHeight : 0; onTriggered: {
             var paths = visiblePaths();
             if (paths.length && root.controller) {
                 root.controller.trashPaths(paths);
                 selection.clear();
             }
         } }
-        MenuItem { text: qsTr("Delete permanently"); onTriggered: {
+        MenuItem { text: qsTr("Restore"); visible: root.controller && root.controller.isTrash; height: visible ? implicitHeight : 0; onTriggered: {
             var paths = visiblePaths();
             if (paths.length)
-                root.requestDelete(paths, true);
+                root.requestRestore(paths);
         } }
+        MenuItem {
+            text: qsTr("Delete permanently")
+            visible: root.controller && root.controller.isTrash
+            height: visible ? implicitHeight : 0
+            onTriggered: {
+                var paths = visiblePaths();
+                if (paths.length)
+                    root.requestDelete(paths, true);
+            }
+        }
         MenuSeparator {}
-        MenuItem { text: qsTr("Properties"); onTriggered: root.controller.showProperties(fileMenu.targetPath) }
+        MenuItem {
+            text: qsTr("Rename")
+            visible: !fileMenu.isMulti && !(root.controller && root.controller.isTrash)
+            height: visible ? implicitHeight : 0
+            onTriggered: root.startRename(fileMenu.targetPath)
+        }
+        // Archiving is offered for folders and multi-selections, not
+        // single files.
+        MenuItem {
+            text: qsTr("Create Archive")
+            visible: (fileMenu.targetIsDir || fileMenu.isMulti)
+                && !(root.controller && root.controller.isTrash)
+            height: visible ? implicitHeight : 0
+            onTriggered: root.controller.createArchive(fileMenu.isMulti
+                ? visiblePaths() : [fileMenu.targetPath])
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: qsTr("Properties")
+            visible: !fileMenu.isMulti
+            height: visible ? implicitHeight : 0
+            onTriggered: root.controller.showProperties(fileMenu.targetPath)
+        }
     }
 
     AppMenu {
         id: emptyMenu
-        MenuItem { text: qsTr("New folder"); onTriggered: root.startNewFolder() }
-        MenuItem { text: qsTr("Paste"); enabled: root.controller && root.controller.clipboardCount > 0; onTriggered: root.controller.paste() }
+        MenuItem { text: qsTr("New Folder"); onTriggered: root.startNewFolder() }
+        MenuItem { text: qsTr("New File"); onTriggered: root.startNewFile() }
         MenuSeparator {}
-        MenuItem { text: qsTr("Select all"); onTriggered: selection.selectAll() }
-        MenuItem { text: qsTr("Open terminal here"); onTriggered: root.controller.openTerminal() }
+        MenuItem {
+            text: qsTr("Properties")
+            onTriggered: root.controller.showProperties(root.controller ? root.controller.path : "")
+        }
     }
 
     // --- Mode-routed keyboard commands (decisions/0001) -----------------
@@ -453,7 +564,11 @@ Item {
             selection.setSingle(row, path);
         fileMenu.targetPath = path;
         fileMenu.targetRow = row;
+        fileMenu.targetIsDir = root.controller.rowIsDir(row);
         fileMenu.targetIsArchive = root.controller.rowIsArchive(row);
+        fileMenu.targetIsImage = root.controller.rowIsImage(row);
+        fileMenu.targetIsDesktop = root.controller.rowIsDesktop(row);
+        fileMenu.targetIsExecutable = root.controller.rowIsExecutable(row);
         var item = view.currentItem;
         var pos = item ? item.mapToItem(root, 0, item.height) : Qt.point(0, 0);
         fileMenu.popup(pos.x, pos.y);
@@ -531,13 +646,23 @@ Item {
         if (!path || !root.controller)
             return;
         root.editingNewFolder = false;
+        root.editingNewFile = false;
         root.editingPath = path;
+    }
+
+    function startNewFile() {
+        if (!root.controller)
+            return;
+        root.editingPath = "";
+        root.editingNewFolder = false;
+        root.editingNewFile = true;
     }
 
     function startNewFolder() {
         if (!root.controller)
             return;
         root.editingPath = "";
+        root.editingNewFile = false;
         root.editingNewFolder = true;
     }
 
@@ -552,10 +677,16 @@ Item {
         root.cancelEdit();
     }
 
+    function commitNewFile(name) {
+        root.controller.createFileNamed(name);
+        root.cancelEdit();
+    }
+
     function cancelEdit() {
         // Cancelling a rename must not discard the user's multi-selection.
         root.editingPath = "";
         root.editingNewFolder = false;
+        root.editingNewFile = false;
     }
 
     function showProperties() {

@@ -11,11 +11,13 @@ ListView {
     property var contextMenu: null
     property string editingPath: ""
     property bool editingNewFolder: false
+    property bool editingNewFile: false
     property bool compact: root.width < 900
     property int rowPx: 38
 
     signal renameCommitted(string path, string name)
     signal newFolderCommitted(string name)
+    signal newFileCommitted(string name)
     signal editCanceled()
 
     model: root.controller
@@ -327,7 +329,12 @@ ListView {
                     if (root.contextMenu) {
                         root.contextMenu.targetPath = row.path;
                         root.contextMenu.targetRow = row.index;
+                        root.contextMenu.targetIsDir = row.isDir;
                         root.contextMenu.targetIsArchive = row.isArchive;
+                        root.contextMenu.targetIsImage = row.isImage;
+                        root.contextMenu.targetIsDesktop = row.isDesktop;
+                        root.contextMenu.targetIsExecutable = root.controller
+                            ? root.controller.rowIsExecutable(row.index) : false;
                         root.contextMenu.popup();
                     }
                 }
@@ -354,6 +361,8 @@ ListView {
 
     // A phantom first row for creating a folder in place. Empty input cancels.
     Rectangle {
+        id: phantomBox
+        focus: true
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
@@ -395,6 +404,8 @@ ListView {
                     if (visible) {
                         text = "";
                         forceActiveFocus();
+                    } else if (activeFocus) {
+                        phantomBox.forceActiveFocus();
                     }
                 }
 
@@ -413,6 +424,77 @@ ListView {
                     }
                     committing = true;
                     root.newFolderCommitted(value);
+                }
+            }
+        }
+    }
+
+    // Phantom first row for creating a file in place. Starts empty;
+    // nothing is created until a name is committed (empty cancels).
+    Rectangle {
+        id: phantomFileBox
+        focus: true
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: root.rowPx
+        z: 10
+        visible: root.editingNewFile
+        color: Theme.selection
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Theme.spaceSm
+            anchors.rightMargin: Theme.spaceSm
+            spacing: Theme.spaceSm
+
+            AppIcon {
+                name: "file-outline"
+                size: 20
+                tint: Theme.text
+            }
+
+            TextField {
+                id: newFileField
+                Layout.fillWidth: true
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBase
+                color: Theme.text
+                selectByMouse: true
+                activeFocusOnTab: false
+                Accessible.name: qsTr("New file name")
+                property bool committing: false
+
+                background: Rectangle {
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: newFileField.activeFocus ? Theme.focus : Theme.border
+                }
+
+                onVisibleChanged: {
+                    if (visible) {
+                        text = "";
+                        forceActiveFocus();
+                    } else if (activeFocus) {
+                        phantomFileBox.forceActiveFocus();
+                    }
+                }
+
+                Keys.onReturnPressed: commitNewFile()
+                Keys.onEscapePressed: root.editCanceled()
+                onActiveFocusChanged: {
+                    if (!activeFocus && !committing && visible)
+                        root.editCanceled();
+                }
+
+                function commitNewFile() {
+                    var value = text.trim();
+                    if (!value) {
+                        root.editCanceled();
+                        return;
+                    }
+                    committing = true;
+                    root.newFileCommitted(value);
                 }
             }
         }

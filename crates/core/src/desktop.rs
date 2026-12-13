@@ -338,6 +338,140 @@ fn find_in_theme(theme: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn env_path_list(key: &str, defaults: &[&str]) -> Vec<PathBuf> {
+    match std::env::var_os(key) {
+        Some(value) => {
+            let dirs: Vec<PathBuf> = std::env::split_paths(&value).collect();
+            if dirs.is_empty() {
+                defaults.iter().map(PathBuf::from).collect()
+            } else {
+                dirs
+            }
+        }
+        None => defaults.iter().map(PathBuf::from).collect(),
+    }
+}
+
+fn home_dir() -> PathBuf {
+    env_path("HOME").unwrap_or_default()
+}
+
+fn mimeapps_files() -> Vec<PathBuf> {
+    let mut files = vec![
+        env_path("XDG_CONFIG_HOME")
+            .unwrap_or_else(|| home_dir().join(".config"))
+            .join("mimeapps.list"),
+    ];
+    files.extend(
+        env_path_list("XDG_CONFIG_DIRS", &["/etc/xdg"])
+            .iter()
+            .map(|dir| dir.join("mimeapps.list")),
+    );
+    files
+}
+
+fn applications_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![
+        env_path("XDG_DATA_HOME")
+            .unwrap_or_else(|| home_dir().join(".local").join("share"))
+            .join("applications"),
+    ];
+    dirs.extend(
+        env_path_list("XDG_DATA_DIRS", &["/usr/local/share", "/usr/share"])
+            .iter()
+            .map(|dir| dir.join("applications")),
+    );
+    dirs
+}
+
+/// First existing desktop id listed for `mime` in a mimeapps text.
+fn default_id_in(text: &str, mime: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let mut in_default = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_default = line.eq_ignore_ascii_case("[Default Applications]");
+            continue;
+        }
+        if !in_default {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case(mime) {
+            continue;
+        }
+        for id in value.split(';') {
+            let id = id.trim();
+            if !id.is_empty() && exists(id) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn default_desktop_id(mime: &str) -> Option<String> {
+    let dirs = applications_dirs();
+    let exists = |id: &str| dirs.iter().any(|dir| dir.join(id).is_file());
+    for file in mimeapps_files() {
+        let Ok(metadata) = fs::metadata(&file) else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() > MAX_DESKTOP_BYTES {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        if let Some(id) = default_id_in(&text, mime, exists) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+/// Display name of the application the desktop is configured to open
+/// `path` with, from `mimeapps.list` defaults — for "Open with …"
+/// menu labels. Results are cached per MIME type: callers are UI
+/// threads building menus, and the files read are small local
+/// config files, never user data on slow volumes.
+pub fn default_app_name(path: &Path) -> Option<String> {
+    let mime = mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_string();
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cached = cache
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(&mime).cloned());
+    if let Some(cached) = cached {
+        return cached;
+    }
+    let resolved = default_desktop_id(&mime).and_then(|id| {
+        applications_dirs().iter().find_map(|dir| {
+            let entry = DesktopEntry::parse(&dir.join(&id))?;
+            entry.name.filter(|name| !name.is_empty())
+        })
+    });
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 4096 {
+            guard.clear();
+        }
+        guard.insert(mime, resolved.clone());
+    }
+    resolved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,6 +532,28 @@ Icon=firefox-private
         let png = pixmaps.join("other.png");
         fs::write(&png, b"png").unwrap();
         assert_eq!(find_in_icon_root(&pixmaps, "other"), Some(png));
+    }
+
+    #[test]
+    fn default_id_picks_first_existing_default() {
+        let text = "\
+[Added Associations]
+application/pdf=other.desktop;
+
+[Default Applications]
+application/pdf=missing.desktop;evince.desktop;
+text/plain=gedit.desktop;
+";
+        let exists = |id: &str| id == "evince.desktop" || id == "gedit.desktop";
+        assert_eq!(
+            default_id_in(text, "application/pdf", exists).as_deref(),
+            Some("evince.desktop")
+        );
+        assert_eq!(
+            default_id_in(text, "TEXT/PLAIN", exists).as_deref(),
+            Some("gedit.desktop")
+        );
+        assert_eq!(default_id_in(text, "image/png", exists), None);
     }
 
     #[test]

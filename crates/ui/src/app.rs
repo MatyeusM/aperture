@@ -171,6 +171,9 @@ pub mod qobject {
         fn row_is_executable(self: &AppController, row: i32) -> bool;
 
         #[qinvokable]
+        fn row_is_desktop(self: &AppController, row: i32) -> bool;
+
+        #[qinvokable]
         fn open_row(self: Pin<&mut Self>, row: i32);
 
         #[qinvokable]
@@ -214,6 +217,17 @@ pub mod qobject {
 
         #[qinvokable]
         fn open_terminal_at(self: Pin<&mut Self>, path: QString);
+
+        /// Display name of the app configured to open `path` (for
+        /// "Open with …" menu labels), or empty when unknown.
+        #[qinvokable]
+        fn default_app_name(self: &AppController, path: QString) -> QString;
+
+        #[qinvokable]
+        fn create_file_named(self: Pin<&mut Self>, name: QString);
+
+        #[qinvokable]
+        fn create_archive(self: Pin<&mut Self>, paths: &QStringList);
 
         #[qinvokable]
         fn open_external(self: Pin<&mut Self>, path: QString);
