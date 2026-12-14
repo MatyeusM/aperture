@@ -56,13 +56,23 @@ ItemDelegate {
             if (cell.view)
                 cell.view.hideHoverTip(cell);
         }
+        if (hovered && cell.isImage && !renameLoader.active)
+            previewTimer.restart();
+        else {
+            previewTimer.stop();
+            if (cell.view)
+                cell.view.hideHoverPreview(cell);
+        }
     }
 
     onPathChanged: {
         // Delegate reuse: never leave the previous file's bubble up.
         nameTipTimer.stop();
-        if (cell.view)
+        previewTimer.stop();
+        if (cell.view) {
             cell.view.hideHoverTip(cell);
+            cell.view.hideHoverPreview(cell);
+        }
     }
 
     Accessible.name: cell.name + ", " + cell.kindLabel
@@ -161,6 +171,15 @@ ItemDelegate {
             onTriggered: {
                 if (cell.view)
                     cell.view.showHoverTip(cell, nameText, cell.name);
+            }
+        }
+
+        Timer {
+            id: previewTimer
+            interval: 3000
+            onTriggered: {
+                if (cell.view)
+                    cell.view.showHoverPreview(cell, nameText, cell.path);
             }
         }
 

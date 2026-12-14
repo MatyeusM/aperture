@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -89,17 +89,13 @@ impl FileKind {
 /// One directory entry, already classified for presentation.
 #[derive(Debug, Clone, Serialize)]
 pub struct FileEntry {
-    pub name: String,
     pub path: PathBuf,
     pub is_dir: bool,
     pub is_symlink: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
-    pub extension: String,
     pub kind: FileKind,
     pub hidden: bool,
-    pub icon: &'static str,
-    pub description: &'static str,
     /// Number of children for folders, filled in by a bounded background pass.
     /// `None` means unknown; no partial count is ever shown.
     pub item_count: Option<i32>,
@@ -111,22 +107,30 @@ impl FileEntry {
     /// Broken symlinks are represented rather than skipped: a file manager that
     /// silently loses entries is worse than one that shows a broken-link icon.
     pub fn from_dir_entry(entry: &fs::DirEntry) -> Option<Self> {
-        Self::from_components(entry.path(), entry.file_name())
+        Self::from_components(entry.path(), &entry.file_name())
+    }
+
+    /// File name as displayed (lossy). Derived from `path` instead of
+    /// stored separately: keeping both duplicated the name bytes and a
+    /// heap allocation for every entry in a listing.
+    pub fn name(&self) -> std::borrow::Cow<'_, str> {
+        self.path
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default()
     }
 
     /// Build the entry for one named child of `parent` directly (two
     /// stats on the child itself), without scanning the parent. Used to
     /// apply single-file watcher events.
     pub fn from_child(parent: &Path, name: &std::ffi::OsStr) -> Option<Self> {
-        Self::from_components(parent.join(name), name.to_os_string())
+        Self::from_components(parent.join(name), name)
     }
 
-    fn from_components(path: PathBuf, file_name: std::ffi::OsString) -> Option<Self> {
-        let name = file_name.to_string_lossy().into_owned();
-        let hidden = name.starts_with('.');
+    fn from_components(path: PathBuf, file_name: &std::ffi::OsStr) -> Option<Self> {
+        let hidden = file_name.to_string_lossy().starts_with('.');
         // Borrowed slice of the original-case extension: classification
-        // compares case-insensitively, so no lowercased copy is allocated
-        // here (the stored field below is the only one).
+        // compares case-insensitively, so no lowercased copy is allocated.
         let extension_raw = path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -165,20 +169,14 @@ impl FileEntry {
             None => (false, 0, None, FileKind::BrokenLink),
         };
 
-        let extension = extension_raw.to_ascii_lowercase();
-
         Some(Self {
-            name,
             path,
             is_dir,
             is_symlink,
             size,
             modified,
-            extension,
             kind,
             hidden,
-            icon: kind.icon(),
-            description: kind.label(),
             item_count: None,
         })
     }
@@ -198,7 +196,7 @@ impl FileEntry {
         } else {
             // Execute-only parents (mode 0111) cannot be listed but the entry
             // itself is reachable by path: build directly from its metadata.
-            Self::from_components(path.to_path_buf(), file_name.to_os_string())
+            Self::from_components(path.to_path_buf(), file_name)
         }
     }
 
@@ -210,43 +208,26 @@ impl FileEntry {
     /// Used to fingerprint whole listings on worker threads so change
     /// detection never clones entries just to compare them.
     pub fn rendered_hash(&self) -> u64 {
-        fn mix(state: &mut u64, bytes: &[u8]) {
-            for byte in bytes {
-                *state ^= u64::from(*byte);
-                *state = state.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-            *state ^= 0xff;
-            *state = state.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        fn mix_path(state: &mut u64, path: &Path) {
-            #[cfg(unix)]
-            {
-                use std::os::unix::ffi::OsStrExt;
-                mix(state, path.as_os_str().as_bytes());
-            }
-            #[cfg(not(unix))]
-            {
-                mix(state, path.to_string_lossy().as_bytes());
-            }
-        }
+        rendered_hash_parts(
+            self.path.parent().unwrap_or_else(|| Path::new("")),
+            &name_bytes_of(&self.path),
+            self.is_dir,
+            self.is_symlink,
+            self.size,
+            self.modified,
+            self.kind,
+            self.hidden,
+        )
+    }
 
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        mix_path(&mut hash, &self.path);
-        mix(&mut hash, self.name.as_bytes());
-        mix(
-            &mut hash,
-            &[
-                u8::from(self.is_dir),
-                u8::from(self.is_symlink),
-                u8::from(self.hidden),
-            ],
-        );
-        mix(&mut hash, human_size(self.size).as_bytes());
-        mix(&mut hash, format_modified(self.modified).as_bytes());
-        mix(&mut hash, &[self.kind as u8]);
-        mix(&mut hash, self.icon.as_bytes());
-        mix(&mut hash, self.description.as_bytes());
-        hash
+    /// Curated MDI icon name for this entry's kind (derived, not stored).
+    pub fn icon(&self) -> &'static str {
+        self.kind.icon()
+    }
+
+    /// Human-readable kind label (derived, not stored).
+    pub fn description(&self) -> &'static str {
+        self.kind.label()
     }
 
     pub fn is_image(&self) -> bool {
@@ -255,6 +236,234 @@ impl FileEntry {
 
     pub fn is_archive(&self) -> bool {
         self.kind.is_archive()
+    }
+}
+
+/// Raw bytes of a path's file name (exact on Unix, lossy elsewhere).
+fn name_bytes_of(path: &Path) -> std::borrow::Cow<'_, [u8]> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        path.file_name()
+            .map(|name| std::borrow::Cow::Borrowed(name.as_bytes()))
+            .unwrap_or_default()
+    }
+    #[cfg(not(unix))]
+    {
+        path.file_name()
+            .map(|name| std::borrow::Cow::Owned(name.to_string_lossy().into_owned().into_bytes()))
+            .unwrap_or_default()
+    }
+}
+
+/// Rendered-content hash from parts, shared by [`FileEntry`] and
+/// [`ListingEntry`] so both forms hash identically for the same file.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rendered_hash_parts(
+    parent: &Path,
+    name_bytes: &[u8],
+    is_dir: bool,
+    is_symlink: bool,
+    size: u64,
+    modified: Option<SystemTime>,
+    kind: FileKind,
+    hidden: bool,
+) -> u64 {
+    fn mix(state: &mut u64, bytes: &[u8]) {
+        for byte in bytes {
+            *state ^= u64::from(*byte);
+            *state = state.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        *state ^= 0xff;
+        *state = state.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    fn mix_path(state: &mut u64, path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            mix(state, path.as_os_str().as_bytes());
+        }
+        #[cfg(not(unix))]
+        {
+            mix(state, path.to_string_lossy().as_bytes());
+        }
+    }
+
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    mix_path(&mut hash, parent);
+    mix(&mut hash, name_bytes);
+    mix(
+        &mut hash,
+        &[u8::from(is_dir), u8::from(is_symlink), u8::from(hidden)],
+    );
+    mix(&mut hash, human_size(size).as_bytes());
+    mix(&mut hash, format_modified(modified).as_bytes());
+    mix(&mut hash, &[kind as u8]);
+    hash
+}
+
+/// Compact listing record: no heap allocations of its own. The name
+/// lives in a per-listing arena (`Vec<u8>` of concatenated raw filename
+/// bytes); the parent path lives once on the listing. Fixed 40-byte
+/// layout regardless of name/path lengths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListingEntry {
+    pub name_start: u32,
+    pub name_len: u32,
+    pub size: u64,
+    /// Modified time as (epoch seconds, nanos); valid iff flags contain
+    /// `FLAG_HAS_MODIFIED`.
+    pub modified_secs: i64,
+    pub modified_nanos: u32,
+    pub kind: FileKind,
+    pub flags: u8,
+    /// `ITEM_COUNT_UNKNOWN` when the background count pass has not run.
+    pub item_count: i32,
+}
+
+pub const FLAG_IS_DIR: u8 = 1;
+pub const FLAG_IS_SYMLINK: u8 = 2;
+pub const FLAG_HIDDEN: u8 = 4;
+pub const FLAG_HAS_MODIFIED: u8 = 8;
+
+impl ListingEntry {
+    pub const ITEM_COUNT_UNKNOWN: i32 = i32::MIN;
+
+    /// Compact `entry`, appending its raw name bytes to `arena`.
+    pub fn from_file_entry(entry: &FileEntry, arena: &mut Vec<u8>) -> Self {
+        Self::from_file_entry_reusing(entry, arena, None)
+    }
+
+    /// Like [`Self::from_file_entry`], but reuses an existing arena
+    /// range instead of appending (for watcher updates of a file whose
+    /// name did not change, so the arena does not grow with duplicates).
+    pub fn from_file_entry_reusing(
+        entry: &FileEntry,
+        arena: &mut Vec<u8>,
+        reuse: Option<(u32, u32)>,
+    ) -> Self {
+        let (name_start, name_len) = match reuse {
+            Some((start, len)) => (start, len),
+            None => {
+                let start = arena.len() as u32;
+                let bytes = name_bytes_of(&entry.path);
+                arena.extend_from_slice(&bytes);
+                (start, bytes.len() as u32)
+            }
+        };
+        let (modified_secs, modified_nanos, has_modified) = match entry.modified {
+            Some(time) => match time.duration_since(SystemTime::UNIX_EPOCH) {
+                Ok(duration) => (
+                    duration.as_secs().min(i64::MAX as u64) as i64,
+                    duration.subsec_nanos(),
+                    true,
+                ),
+                Err(error) => {
+                    let duration = error.duration();
+                    if duration.subsec_nanos() == 0 {
+                        (-(duration.as_secs() as i64), 0, true)
+                    } else {
+                        (
+                            -(duration.as_secs() as i64) - 1,
+                            1_000_000_000 - duration.subsec_nanos(),
+                            true,
+                        )
+                    }
+                }
+            },
+            None => (0, 0, false),
+        };
+        let mut flags = 0u8;
+        if entry.is_dir {
+            flags |= FLAG_IS_DIR;
+        }
+        if entry.is_symlink {
+            flags |= FLAG_IS_SYMLINK;
+        }
+        if entry.hidden {
+            flags |= FLAG_HIDDEN;
+        }
+        if has_modified {
+            flags |= FLAG_HAS_MODIFIED;
+        }
+        Self {
+            name_start,
+            name_len,
+            size: entry.size,
+            modified_secs,
+            modified_nanos,
+            kind: entry.kind,
+            flags,
+            item_count: entry.item_count.unwrap_or(Self::ITEM_COUNT_UNKNOWN),
+        }
+    }
+
+    pub fn name_bytes<'a>(&self, arena: &'a [u8]) -> &'a [u8] {
+        let start = self.name_start as usize;
+        &arena[start..start + self.name_len as usize]
+    }
+
+    /// Display name (lossy) from the arena bytes.
+    pub fn name<'a>(&self, arena: &'a [u8]) -> std::borrow::Cow<'a, str> {
+        String::from_utf8_lossy(self.name_bytes(arena))
+    }
+
+    pub fn is_dir(&self) -> bool {
+        self.flags & FLAG_IS_DIR != 0
+    }
+
+    pub fn is_symlink(&self) -> bool {
+        self.flags & FLAG_IS_SYMLINK != 0
+    }
+
+    pub fn hidden(&self) -> bool {
+        self.flags & FLAG_HIDDEN != 0
+    }
+
+    pub fn modified(&self) -> Option<SystemTime> {
+        if self.flags & FLAG_HAS_MODIFIED == 0 {
+            return None;
+        }
+        let base = if self.modified_secs >= 0 {
+            SystemTime::UNIX_EPOCH.checked_add(Duration::new(self.modified_secs as u64, 0))?
+        } else {
+            SystemTime::UNIX_EPOCH
+                .checked_sub(Duration::new(self.modified_secs.unsigned_abs(), 0))?
+        };
+        base.checked_add(Duration::new(0, self.modified_nanos))
+    }
+
+    pub fn item_count(&self) -> Option<i32> {
+        if self.item_count == Self::ITEM_COUNT_UNKNOWN {
+            None
+        } else {
+            Some(self.item_count)
+        }
+    }
+
+    pub fn set_item_count(&mut self, count: Option<i32>) {
+        self.item_count = count.unwrap_or(Self::ITEM_COUNT_UNKNOWN);
+    }
+
+    pub fn icon(&self) -> &'static str {
+        self.kind.icon()
+    }
+
+    pub fn description(&self) -> &'static str {
+        self.kind.label()
+    }
+
+    pub fn rendered_hash(&self, parent: &Path, arena: &[u8]) -> u64 {
+        rendered_hash_parts(
+            parent,
+            self.name_bytes(arena),
+            self.is_dir(),
+            self.is_symlink(),
+            self.size,
+            self.modified(),
+            self.kind,
+            self.hidden(),
+        )
     }
 }
 
@@ -436,19 +645,8 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
-/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
-/// algorithm). Callers validate month/day ranges first.
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let yoe = year - era * 400;
-    let mp = ((month + 9) % 12) as i64;
-    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// Inverse of [`days_from_civil`].
+/// Inverse of the civil conversion in `aperture-archive` (days since
+/// 1970-01-01 → Gregorian date, Howard Hinnant's algorithm).
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -460,43 +658,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if month <= 2 { year + 1 } else { year }, month, day)
-}
-
-/// Seconds since the Unix epoch for a UTC civil date-time, with range
-/// validation (including month lengths and leap years).
-pub(crate) fn epoch_seconds_from_civil(
-    year: i64,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-    second: u32,
-) -> Option<i64> {
-    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 60 {
-        return None;
-    }
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days_in_month = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if leap {
-                29
-            } else {
-                28
-            }
-        }
-        _ => return None,
-    };
-    if day == 0 || day > days_in_month {
-        return None;
-    }
-    Some(
-        days_from_civil(year, month, day) * 86_400
-            + hour as i64 * 3_600
-            + minute as i64 * 60
-            + second as i64,
-    )
 }
 
 pub fn format_modified(time: Option<SystemTime>) -> String {
@@ -551,20 +712,11 @@ mod tests {
     }
 
     #[test]
-    fn civil_conversions_round_trip_and_validate() {
-        assert_eq!(epoch_seconds_from_civil(1970, 1, 1, 0, 0, 0), Some(0));
-        assert_eq!(
-            epoch_seconds_from_civil(2000, 1, 1, 0, 0, 0),
-            Some(946_684_800)
-        );
-        assert!(epoch_seconds_from_civil(2024, 2, 29, 12, 30, 15).is_some());
-        assert_eq!(epoch_seconds_from_civil(2023, 2, 29, 0, 0, 0), None);
-        assert_eq!(epoch_seconds_from_civil(2024, 13, 1, 0, 0, 0), None);
-        assert_eq!(epoch_seconds_from_civil(2024, 1, 1, 24, 0, 0), None);
-        for (year, month, day) in [(1970, 1, 1), (1999, 12, 31), (2024, 2, 29), (2100, 3, 1)] {
-            let secs = epoch_seconds_from_civil(year, month, day, 0, 0, 0).unwrap();
-            assert_eq!(civil_from_days(secs.div_euclid(86_400)), (year, month, day));
-        }
+    fn civil_from_days_known_values() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+        assert_eq!(civil_from_days(47_541), (2100, 3, 1));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
     }
 
     #[test]
@@ -594,12 +746,12 @@ mod tests {
         let entry = listing
             .entries
             .iter()
-            .find(|entry| entry.name == "demo.desktop")
+            .find(|entry| entry.name(&listing.names) == "demo.desktop")
             .unwrap();
         assert_eq!(entry.kind, FileKind::Desktop);
         // Aperture uses only its curated MDI set: a `.desktop` file's
         // declared `Icon=` is deliberately ignored for display.
-        assert_eq!(entry.icon, "application");
+        assert_eq!(entry.icon(), "application");
     }
 
     #[test]
@@ -637,9 +789,9 @@ mod tests {
         let entry = listing
             .entries
             .iter()
-            .find(|entry| entry.name == "plain.desktop")
+            .find(|entry| entry.name(&listing.names) == "plain.desktop")
             .unwrap();
         assert_eq!(entry.kind, FileKind::Desktop);
-        assert_eq!(entry.icon, "application");
+        assert_eq!(entry.icon(), "application");
     }
 }

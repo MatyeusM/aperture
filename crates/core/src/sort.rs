@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-use crate::entry::FileEntry;
+use crate::entry::ListingEntry;
 
 /// The columns the browser can sort by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -40,7 +40,7 @@ impl SortKey {
 /// Folders always come first, regardless of direction. That is the behavior
 /// people expect from a file manager and it keeps navigation predictable when
 /// toggling ascending/descending.
-pub fn sort_entries(entries: &mut Vec<FileEntry>, key: SortKey, ascending: bool) {
+pub fn sort_entries(entries: &mut Vec<ListingEntry>, arena: &[u8], key: SortKey, ascending: bool) {
     if entries.len() < 2 {
         return;
     }
@@ -48,23 +48,25 @@ pub fn sort_entries(entries: &mut Vec<FileEntry>, key: SortKey, ascending: bool)
     // Decorate once: lowercasing both names inside every comparison
     // allocates two Strings per comparison (O(n log n) allocations) —
     // easily the dominant cost of sorting a large directory. Sorting
-    // indices also avoids moving whole FileEntry structs per swap.
+    // indices also avoids moving whole entries per swap.
     let lower: Vec<String> = entries
         .iter()
-        .map(|entry| entry.name.to_lowercase())
+        .map(|entry| entry.name(arena).to_lowercase())
         .collect();
     let mut order: Vec<usize> = (0..entries.len()).collect();
     order.sort_by(|&a, &b| {
         let (left, right) = (&entries[a], &entries[b]);
-        let folder_order = right.is_dir.cmp(&left.is_dir);
+        let folder_order = right.is_dir().cmp(&left.is_dir());
         if folder_order != Ordering::Equal {
             return folder_order;
         }
 
         let primary = match key {
-            SortKey::Name => compare_names(&lower[a], &left.name, &lower[b], &right.name),
+            SortKey::Name => {
+                compare_names(&lower[a], &left.name(arena), &lower[b], &right.name(arena))
+            }
             SortKey::Size => left.size.cmp(&right.size),
-            SortKey::Modified => left.modified.cmp(&right.modified),
+            SortKey::Modified => left.modified().cmp(&right.modified()),
             // Name tie-break stays outside the reversal below, so descending
             // sorts order equal groups by ascending name for every key.
             SortKey::Kind => left.kind.label().cmp(right.kind.label()),
@@ -76,14 +78,14 @@ pub fn sort_entries(entries: &mut Vec<FileEntry>, key: SortKey, ascending: bool)
             primary.reverse()
         };
         if primary == Ordering::Equal {
-            compare_names(&lower[a], &left.name, &lower[b], &right.name)
+            compare_names(&lower[a], &left.name(arena), &lower[b], &right.name(arena))
         } else {
             primary
         }
     });
 
     // Apply the permutation in place.
-    let mut taken: Vec<Option<FileEntry>> = entries.drain(..).map(Some).collect();
+    let mut taken: Vec<Option<ListingEntry>> = entries.drain(..).map(Some).collect();
     entries.extend(
         order
             .iter()
@@ -98,20 +100,27 @@ fn compare_names(lower_a: &str, a: &str, lower_b: &str, b: &str) -> Ordering {
 /// Ordering of two entries under a sort key — the same comparison
 /// [`sort_entries`] applies, for callers positioning a single new entry
 /// in an already-sorted listing.
-pub fn entry_ordering(a: &FileEntry, b: &FileEntry, key: SortKey, ascending: bool) -> Ordering {
-    let folder_order = b.is_dir.cmp(&a.is_dir);
+pub fn entry_ordering(
+    a: &ListingEntry,
+    arena_a: &[u8],
+    b: &ListingEntry,
+    arena_b: &[u8],
+    key: SortKey,
+    ascending: bool,
+) -> Ordering {
+    let folder_order = b.is_dir().cmp(&a.is_dir());
     if folder_order != Ordering::Equal {
         return folder_order;
     }
     let primary = match key {
         SortKey::Name => compare_names(
-            &a.name.to_lowercase(),
-            &a.name,
-            &b.name.to_lowercase(),
-            &b.name,
+            a.name(arena_a).to_lowercase().as_str(),
+            &a.name(arena_a),
+            b.name(arena_b).to_lowercase().as_str(),
+            &b.name(arena_b),
         ),
         SortKey::Size => a.size.cmp(&b.size),
-        SortKey::Modified => a.modified.cmp(&b.modified),
+        SortKey::Modified => a.modified().cmp(&b.modified()),
         SortKey::Kind => a.kind.label().cmp(b.kind.label()),
     };
     let primary = if ascending {
@@ -121,10 +130,10 @@ pub fn entry_ordering(a: &FileEntry, b: &FileEntry, key: SortKey, ascending: boo
     };
     if primary == Ordering::Equal {
         compare_names(
-            &a.name.to_lowercase(),
-            &a.name,
-            &b.name.to_lowercase(),
-            &b.name,
+            a.name(arena_a).to_lowercase().as_str(),
+            &a.name(arena_a),
+            b.name(arena_b).to_lowercase().as_str(),
+            &b.name(arena_b),
         )
     } else {
         primary
@@ -138,72 +147,69 @@ mod tests {
     use std::path::PathBuf;
     use std::time::SystemTime;
 
-    fn entry(name: &str, is_dir: bool, size: u64) -> FileEntry {
-        FileEntry {
-            name: name.into(),
-            path: PathBuf::from(name),
-            is_dir,
-            is_symlink: false,
-            size,
-            modified: Some(SystemTime::UNIX_EPOCH),
-            extension: String::new(),
-            kind: if is_dir {
-                FileKind::Folder
-            } else {
-                FileKind::Other
-            },
-            hidden: false,
-            icon: "file",
-            description: "file",
-            item_count: None,
+    fn listing(specs: &[(&str, bool, u64)]) -> (Vec<ListingEntry>, Vec<u8>) {
+        let mut arena = Vec::new();
+        let mut entries = Vec::new();
+        for (name, is_dir, size) in specs {
+            let file_entry = FileEntry {
+                path: PathBuf::from(name),
+                is_dir: *is_dir,
+                is_symlink: false,
+                size: *size,
+                modified: Some(SystemTime::UNIX_EPOCH),
+                kind: if *is_dir {
+                    FileKind::Folder
+                } else {
+                    FileKind::Other
+                },
+                hidden: false,
+                item_count: None,
+            };
+            entries.push(ListingEntry::from_file_entry(&file_entry, &mut arena));
         }
+        (entries, arena)
+    }
+
+    fn names(entries: &[ListingEntry], arena: &[u8]) -> Vec<String> {
+        entries.iter().map(|e| e.name(arena).into_owned()).collect()
     }
 
     #[test]
     fn folders_stay_first_in_both_directions() {
-        let mut entries = vec![
-            entry("z.txt", false, 1),
-            entry("a", true, 0),
-            entry("b.txt", false, 2),
-            entry("b", true, 0),
-        ];
-        sort_entries(&mut entries, SortKey::Name, true);
-        assert_eq!(
-            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
-            ["a", "b", "b.txt", "z.txt"]
-        );
-        sort_entries(&mut entries, SortKey::Name, false);
-        assert_eq!(
-            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
-            ["b", "a", "z.txt", "b.txt"]
-        );
+        let (mut entries, arena) = listing(&[
+            ("z.txt", false, 1),
+            ("a", true, 0),
+            ("b.txt", false, 2),
+            ("b", true, 0),
+        ]);
+        sort_entries(&mut entries, &arena, SortKey::Name, true);
+        assert_eq!(names(&entries, &arena), ["a", "b", "b.txt", "z.txt"]);
+        sort_entries(&mut entries, &arena, SortKey::Name, false);
+        assert_eq!(names(&entries, &arena), ["b", "a", "z.txt", "b.txt"]);
     }
 
     #[test]
     fn names_sort_naturally() {
-        let mut entries = vec![
-            entry("file10.txt", false, 1),
-            entry("file2.txt", false, 1),
-            entry("File1.txt", false, 1),
-        ];
-        sort_entries(&mut entries, SortKey::Name, true);
+        let (mut entries, arena) = listing(&[
+            ("file10.txt", false, 1),
+            ("file2.txt", false, 1),
+            ("File1.txt", false, 1),
+        ]);
+        sort_entries(&mut entries, &arena, SortKey::Name, true);
         assert_eq!(
-            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            names(&entries, &arena),
             ["File1.txt", "file2.txt", "file10.txt"]
         );
     }
 
     #[test]
     fn size_sort_keeps_folders_first() {
-        let mut entries = vec![
-            entry("big.bin", false, 100),
-            entry("small.bin", false, 1),
-            entry("folder", true, 0),
-        ];
-        sort_entries(&mut entries, SortKey::Size, false);
-        assert_eq!(
-            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
-            ["folder", "big.bin", "small.bin"]
-        );
+        let (mut entries, arena) = listing(&[
+            ("big.bin", false, 100),
+            ("small.bin", false, 1),
+            ("folder", true, 0),
+        ]);
+        sort_entries(&mut entries, &arena, SortKey::Size, false);
+        assert_eq!(names(&entries, &arena), ["folder", "big.bin", "small.bin"]);
     }
 }

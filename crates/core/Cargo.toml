@@ -8,6 +8,7 @@ authors.workspace = true
 description.workspace = true
 
 [dependencies]
+aperture-archive.workspace = true
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
@@ -19,14 +20,6 @@ png = "0.17"
 webp = "0.3"
 trash = "5"
 open = "5"
-zip = { version = "9", default-features = false, features = ["aes-crypto", "bzip2", "deflate", "lzma", "time", "xz", "zstd"] }
-tar = "0.4"
-flate2 = "1"
-xz2 = "0.1"
-bzip2 = "0.6"
-zstd = "0.14"
-sevenz-rust2 = { version = "0.24", default-features = false, features = ["aes256", "bzip2", "ppmd", "util"] }
-sysinfo = { version = "0.40", default-features = false, features = ["disk"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

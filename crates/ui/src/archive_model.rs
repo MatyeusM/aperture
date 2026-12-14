@@ -310,7 +310,7 @@ impl qobject::ArchiveModel {
             // A panicking parser must surface as an error state, not a
             // permanently-loading tab.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                aperture_core::archive::list(&path, password.as_deref())
+                crate::archive_client::list(&path, password.as_deref())
             }))
             .unwrap_or_else(|_| {
                 Err(aperture_core::error::ArchiveError::Corrupt(

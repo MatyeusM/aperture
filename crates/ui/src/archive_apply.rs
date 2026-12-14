@@ -29,7 +29,7 @@ impl ArchiveModel {
         let listing = info.browse("");
         let archive = info.path.display().to_string();
         let display = archive_display(&archive, "");
-        let format = info.format_label;
+        let format = info.format_label.clone();
         let summary = info.summary();
         let unsafe_count = info.unsafe_entries().len() as i32;
         let count = listing.entries.len() as i32;

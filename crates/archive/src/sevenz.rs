@@ -5,14 +5,12 @@ use std::path::Path;
 
 use sevenz_rust2::{ArchiveEntry as SevenZEntry, ArchiveReader, Error as SevenZError};
 
-use crate::archive::path::{
-    create_regular_file, ensure_directory, prepare_parent, safe_relative_path,
-};
-use crate::archive::{
+use crate::ArchiveError;
+use crate::path::{create_regular_file, ensure_directory, prepare_parent, safe_relative_path};
+use crate::{
     ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractReport, MAX_ENTRIES, MAX_TOTAL_BYTES,
     enforce_limits, nt_time_to_system_time, password_or_empty,
 };
-use crate::error::ArchiveError;
 
 pub fn list(path: &Path, password: Option<&str>) -> Result<ArchiveInfo, ArchiveError> {
     let reader = ArchiveReader::open(path, password_or_empty(password)).map_err(map_error)?;

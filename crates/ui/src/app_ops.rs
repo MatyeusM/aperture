@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use aperture_core::error::FsError;
@@ -16,11 +16,28 @@ use crate::app::qobject::AppController;
 use crate::app_props::properties_text;
 use crate::shared::{copy_uri_list, set_clipboard_bytes, to_paths};
 
-/// Serializes mutating file operations so rapid successive actions
-/// (rename-then-trash, paste-then-paste) execute in issue order instead
-/// of racing on independent threads. Completions are additionally
-/// sequenced by `op_generation`; this lock orders the work itself.
-static FILE_OP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Striped locks serializing mutating file operations per target area:
+/// rapid successive actions on the same paths (rename-then-trash,
+/// paste-then-paste) execute in issue order instead of racing, while
+/// operations on unrelated paths proceed in parallel (a long copy no
+/// longer blocks a rename elsewhere). Completions are additionally
+/// sequenced by `op_generation`.
+const OP_STRIPE_COUNT: usize = 32;
+
+fn stripe_lock(key: &Path) -> Arc<Mutex<()>> {
+    static STRIPES: OnceLock<Vec<Arc<Mutex<()>>>> = OnceLock::new();
+    let stripes = STRIPES.get_or_init(|| {
+        (0..OP_STRIPE_COUNT)
+            .map(|_| Arc::new(Mutex::new(())))
+            .collect()
+    });
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in key.to_string_lossy().bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    stripes[(hash % OP_STRIPE_COUNT as u64) as usize].clone()
+}
 
 impl AppController {
     pub fn copy_paths(mut self: Pin<&mut Self>, paths: &QStringList, cut: bool) {
@@ -86,10 +103,9 @@ impl AppController {
         self.as_mut()
             .set_operation_label(QString::from(format!("{label} {} items", sources.len())));
         let started = Instant::now();
+        let lock = stripe_lock(&destination);
         std::thread::spawn(move || {
-            let _guard = FILE_OP_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 aperture_core::ops::transfer_with(&sources, &destination, cut, &job)
             }))
@@ -140,20 +156,24 @@ impl AppController {
     pub fn new_folder(self: Pin<&mut Self>, name: QString) {
         let parent = self.current.clone();
         let name = name.to_string();
+        let lock_key = parent.clone();
         self.spawn_op(
             move || aperture_core::ops::create_folder(&parent, &name).map(|_| ()),
             Some("Folder created"),
             true,
+            lock_key,
         );
     }
 
     pub fn rename_path(self: Pin<&mut Self>, path: QString, new_name: QString) {
         let path = PathBuf::from(path.to_string());
         let new_name = new_name.to_string();
+        let lock_key = path.clone();
         self.spawn_op(
             move || aperture_core::ops::rename(&path, &new_name).map(|_| ()),
             Some("Renamed"),
             true,
+            lock_key,
         );
     }
 
@@ -162,9 +182,11 @@ impl AppController {
         if paths.is_empty() {
             return;
         }
+        let lock_key = paths.first().cloned().unwrap_or_default();
         self.spawn_trash_op(
             move || aperture_core::ops::trash(&paths),
             Some("Moved to trash"),
+            lock_key,
         );
     }
 
@@ -173,14 +195,20 @@ impl AppController {
         if paths.is_empty() {
             return;
         }
+        let lock_key = paths.first().cloned().unwrap_or_default();
         self.spawn_trash_op(
             move || aperture_core::ops::delete_permanent(&paths),
             Some("Deleted"),
+            lock_key,
         );
     }
 
     pub fn empty_trash(self: Pin<&mut Self>) {
-        self.spawn_trash_op(aperture_core::ops::empty_trash, Some("Trash emptied"));
+        self.spawn_trash_op(
+            aperture_core::ops::empty_trash,
+            Some("Trash emptied"),
+            PathBuf::new(),
+        );
     }
 
     pub fn restore_trash_paths(self: Pin<&mut Self>, paths: &QStringList) {
@@ -188,9 +216,11 @@ impl AppController {
         if paths.is_empty() {
             return;
         }
+        let lock_key = paths.first().cloned().unwrap_or_default();
         self.spawn_trash_op(
             move || aperture_core::ops::restore_from_trash(&paths),
             Some("Restored"),
+            lock_key,
         );
     }
 
@@ -198,6 +228,7 @@ impl AppController {
         self.spawn_trash_op(
             aperture_core::ops::restore_all_trashed,
             Some("Trash restored"),
+            PathBuf::new(),
         );
     }
 
@@ -232,12 +263,20 @@ impl AppController {
 
     pub fn open_terminal(self: Pin<&mut Self>) {
         let dir = self.current.clone();
-        self.spawn_open_op(move || aperture_core::ops::open_terminal_pid(&dir).map(Some));
+        let lock_key = dir.clone();
+        self.spawn_open_op(
+            move || aperture_core::ops::open_terminal_pid(&dir).map(Some),
+            lock_key,
+        );
     }
 
     pub fn open_terminal_at(self: Pin<&mut Self>, path: QString) {
         let dir = PathBuf::from(path.to_string());
-        self.spawn_open_op(move || aperture_core::ops::open_terminal_pid(&dir).map(Some));
+        let lock_key = dir.clone();
+        self.spawn_open_op(
+            move || aperture_core::ops::open_terminal_pid(&dir).map(Some),
+            lock_key,
+        );
     }
 
     pub fn default_app_name(self: &AppController, path: QString) -> QString {
@@ -251,10 +290,12 @@ impl AppController {
     pub fn create_file_named(self: Pin<&mut Self>, name: QString) {
         let parent = self.current.clone();
         let name = name.to_string();
+        let lock_key = parent.clone();
         self.spawn_op(
             move || aperture_core::ops::create_file_named(&parent, &name).map(|_| ()),
             Some("File created"),
             true,
+            lock_key,
         );
     }
 
@@ -263,21 +304,39 @@ impl AppController {
         if paths.is_empty() {
             return;
         }
+        let lock_key = paths
+            .first()
+            .and_then(|path| path.parent())
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         self.spawn_op(
-            move || aperture_core::ops::create_archive(&paths).map(|_| ()),
+            move || {
+                let destination = aperture_core::ops::archive_destination(&paths)?;
+                crate::archive_client::create_archive(&paths, &destination)
+                    .map_err(|error| FsError::message(error.to_string()))
+            },
             Some("Archive created"),
             true,
+            lock_key,
         );
     }
 
     pub fn open_external(self: Pin<&mut Self>, path: QString) {
         let path = PathBuf::from(path.to_string());
-        self.spawn_open_op(move || aperture_core::ops::open_external(&path).map(|()| None));
+        let lock_key = path.clone();
+        self.spawn_open_op(
+            move || aperture_core::ops::open_external(&path).map(|()| None),
+            lock_key,
+        );
     }
 
     pub fn open_in_new_instance(self: Pin<&mut Self>, path: QString) {
         let path = PathBuf::from(path.to_string());
-        self.spawn_open_op(move || aperture_core::ops::open_in_new_instance_pid(&path).map(Some));
+        let lock_key = path.clone();
+        self.spawn_open_op(
+            move || aperture_core::ops::open_in_new_instance_pid(&path).map(Some),
+            lock_key,
+        );
     }
 
     pub fn show_properties(self: Pin<&mut Self>, path: QString) {
@@ -317,18 +376,37 @@ impl AppController {
         op: F,
         success: Option<&'static str>,
         reload: bool,
+        lock_key: PathBuf,
     ) where
         F: FnOnce() -> Result<(), FsError> + Send + 'static,
     {
-        self.spawn_op_with(move || op().map(|()| None), success, reload, false, false);
+        self.spawn_op_with(
+            move || op().map(|()| None),
+            success,
+            reload,
+            false,
+            false,
+            lock_key,
+        );
     }
 
     /// An operation that also changes what the Trash place should show.
-    pub(crate) fn spawn_trash_op<F>(self: Pin<&mut Self>, op: F, success: Option<&'static str>)
-    where
+    pub(crate) fn spawn_trash_op<F>(
+        self: Pin<&mut Self>,
+        op: F,
+        success: Option<&'static str>,
+        lock_key: PathBuf,
+    ) where
         F: FnOnce() -> Result<(), FsError> + Send + 'static,
     {
-        self.spawn_op_with(move || op().map(|()| None), success, true, true, false);
+        self.spawn_op_with(
+            move || op().map(|()| None),
+            success,
+            true,
+            true,
+            false,
+            lock_key,
+        );
     }
 
     /// Launch/hand off to an external program. Marks `opening` (busy
@@ -337,11 +415,11 @@ impl AppController {
     /// compositors we cannot query, until the spawn returns. `op`
     /// returns the spawned PID when it has one (`None` for `xdg-open`
     /// hand-offs, tracked by new-window/title-change instead).
-    pub(crate) fn spawn_open_op<F>(self: Pin<&mut Self>, op: F)
+    pub(crate) fn spawn_open_op<F>(self: Pin<&mut Self>, op: F, lock_key: PathBuf)
     where
         F: FnOnce() -> Result<Option<u32>, FsError> + Send + 'static,
     {
-        self.spawn_op_with(op, None, false, false, true);
+        self.spawn_op_with(op, None, false, false, true, lock_key);
     }
 
     fn spawn_op_with<F>(
@@ -351,6 +429,7 @@ impl AppController {
         reload: bool,
         trash: bool,
         opening: bool,
+        lock_key: PathBuf,
     ) where
         F: FnOnce() -> Result<Option<u32>, FsError> + Send + 'static,
     {
@@ -362,15 +441,14 @@ impl AppController {
         let op_generation = self.as_mut().rust_mut().op_generation.clone();
         let seq = op_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let started = Instant::now();
+        let lock = stripe_lock(&lock_key);
         std::thread::spawn(move || {
             // Snapshot windows immediately before the spawn (still under
             // the lock, so the gap stays minimal), run the operation,
             // then release the lock before waiting for the window —
             // file operations must not queue behind a slow-starting app.
             let (before, result) = {
-                let _guard = FILE_OP_LOCK
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 let before = if opening { hyprland_windows() } else { None };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(op))
                     .unwrap_or_else(|_| Err(FsError::message("The operation failed unexpectedly")));

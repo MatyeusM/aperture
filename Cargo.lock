@@ -50,12 +50,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "aperture-core"
+name = "aperture-archive"
 version = "0.1.0"
 dependencies = [
  "bzip2",
  "dirs",
  "flate2",
+ "libc",
+ "natord",
+ "serde",
+ "serde_json",
+ "sevenz-rust2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "xz2",
+ "zip",
+ "zstd",
+]
+
+[[package]]
+name = "aperture-core"
+version = "0.1.0"
+dependencies = [
+ "aperture-archive",
+ "dirs",
  "imagesize",
  "libc",
  "mime_guess",
@@ -63,17 +82,11 @@ dependencies = [
  "open",
  "png",
  "serde",
- "sevenz-rust2",
- "sysinfo",
- "tar",
  "tempfile",
  "thiserror 2.0.21",
  "toml",
  "trash",
  "webp",
- "xz2",
- "zip",
- "zstd",
 ]
 
 [[package]]
@@ -86,6 +99,7 @@ dependencies = [
  "cxx-qt-build",
  "cxx-qt-lib",
  "qt-build-utils",
+ "serde",
  "serde_json",
 ]
 
@@ -947,15 +961,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "objc2-core-foundation"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
-dependencies = [
- "bitflags 2.13.2",
-]
-
-[[package]]
 name = "objc2-encode"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -969,16 +974,6 @@ checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.2",
  "objc2",
-]
-
-[[package]]
-name = "objc2-io-kit"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
-dependencies = [
- "libc",
- "objc2-core-foundation",
 ]
 
 [[package]]
@@ -1289,18 +1284,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
-]
-
-[[package]]
-name = "sysinfo"
-version = "0.40.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e8a3edbe0394ce115f3917a00349dd242be09eb5a091ed509eaf67b55cfb8a8"
-dependencies = [
- "libc",
- "objc2-core-foundation",
- "objc2-io-kit",
- "windows",
 ]
 
 [[package]]

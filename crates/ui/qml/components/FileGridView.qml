@@ -37,6 +37,56 @@ ListView {
         }
     }
 
+    // Large image preview after a long hover: beside the cell (left
+    // when hovering the right half, right otherwise), above/below the
+    // label only when neither side fits — never over the cursor.
+    property var hoverPreviewOwner: null
+
+    property string hoverPreviewPath: ""
+
+    function showHoverPreview(owner, label, path) {
+        var p = label.mapToItem(root.contentItem, 0, 0);
+        var vx = p.x - root.contentX;
+        var vy = p.y - root.contentY;
+        // Beside the cell when there is room: to the left when hovering
+        // the right half of the window, to the right otherwise. The box
+        // goes tall beside the cell (portrait images fill it); above /
+        // below the label is the fallback when neither side fits. The
+        // cursor rests on the cell, so the box never covers it.
+        var sideLeft = vx + label.width / 2 > root.width / 2;
+        var availW = sideLeft ? vx - 12 : root.width - (vx + label.width) - 12;
+        var beside = availW >= 200;
+        var w = beside ? Math.min(520, availW) : Math.min(480, root.width - 16);
+        var h = beside ? Math.min(620, root.height - 16) : Math.min(360, root.height - 16);
+        hoverPreview.width = w;
+        hoverPreview.height = h;
+        hoverPreviewPath = path;
+        if (root.controller)
+            root.controller.requestPreview(path);
+        var x, y;
+        if (beside) {
+            x = sideLeft ? vx - w - 8 : vx + label.width + 8;
+            y = vy + label.height / 2 - h / 2;
+        } else {
+            x = vx;
+            y = vy >= h + 12 ? vy - h - 4 : vy + label.height + 4;
+        }
+        x = Math.min(Math.max(x, 4), Math.max(4, root.width - w - 4));
+        y = Math.min(Math.max(y, 4), Math.max(4, root.height - h - 4));
+        hoverPreview.x = x + root.contentX;
+        hoverPreview.y = y + root.contentY;
+        hoverPreviewOwner = owner;
+        hoverPreview.visible = true;
+    }
+
+    function hideHoverPreview(owner) {
+        if (hoverPreviewOwner === owner) {
+            hoverPreview.visible = false;
+            hoverPreviewOwner = null;
+            hoverPreviewPath = "";
+        }
+    }
+
     // Rubber-band selection state (content coordinates).
     property var marqueeStart: null
     property var marqueeBase: []
@@ -112,12 +162,16 @@ ListView {
     // Folio's KineticScroll: accumulate notches into one target and ease to
     // it. Variable-height rows are deliberately measured with the one-line
     // minimum, so no positionViewAtIndex is needed during the animation.
-    function scrollRows(direction) {
+    // Fractional wheel accumulation (see FileListView): whole rows are
+    // emitted only once 120 units of wheel delta have accumulated.
+    property real wheelAccum: 0
+
+    function scrollRows(rows) {
         var max = Math.max(0, root.contentHeight - root.height);
         var from = root.contentY;
         var base = root.snapping ? root.snapTargetY : from;
-        root.snapTargetY = Math.min(max, Math.max(0, base + direction * root.minRowHeight));
-        root.snapTargetRow = Math.max(0, root.snapTargetRow + direction);
+        root.snapTargetY = Math.min(max, Math.max(0, base + rows * root.minRowHeight));
+        root.snapTargetRow = Math.max(0, root.snapTargetRow + rows);
 
         snapAnim.stop();
         snapAnim.from = from;
@@ -439,7 +493,12 @@ ListView {
                 delta = -delta;
             if (delta === 0)
                 return;
-            root.scrollRows(delta > 0 ? -1 : 1);
+            root.wheelAccum += delta / 120.0;
+            var steps = Math.trunc(root.wheelAccum);
+            if (steps !== 0) {
+                root.wheelAccum -= steps;
+                root.scrollRows(-steps);
+            }
             event.accepted = true;
         }
     }
@@ -536,7 +595,12 @@ ListView {
                 delta = -delta;
             if (delta === 0)
                 return;
-            root.scrollRows(delta > 0 ? -1 : 1);
+            root.wheelAccum += delta / 120.0;
+            var steps = Math.trunc(root.wheelAccum);
+            if (steps !== 0) {
+                root.wheelAccum -= steps;
+                root.scrollRows(-steps);
+            }
             event.accepted = true;
         }
     }
@@ -545,6 +609,16 @@ ListView {
         id: hoverTip
         visible: false
         z: 100
+    }
+
+    HoverPreview {
+        id: hoverPreview
+        visible: false
+        z: 101
+        // WebP resolves asynchronously through the bridge (conversion
+        // on a worker); direct formats arrive immediately.
+        imageUrl: (root.controller && root.controller.previewPath === root.hoverPreviewPath)
+            ? root.controller.previewUrl : ""
     }
 
     ScrollBar.vertical: ScrollBar {

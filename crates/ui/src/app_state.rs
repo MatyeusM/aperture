@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
-use aperture_core::entry::{FileEntry, human_size};
+use aperture_core::entry::{ListingEntry, human_size};
 use aperture_core::listing::{ListingFingerprint, ListingOptions};
 use aperture_core::settings::{ThemeMode, ViewMode};
 use cxx_qt_lib::QString;
@@ -13,7 +13,9 @@ use crate::runtime;
 use crate::shared::{display_path, sort_key_index};
 
 pub struct AppControllerRust {
-    pub(crate) entries: Vec<FileEntry>,
+    pub(crate) entries: Vec<ListingEntry>,
+    /// Name arena for `entries` (raw filename bytes).
+    pub(crate) names: Vec<u8>,
     pub(crate) visible: Vec<usize>,
     pub(crate) filter: String,
     pub(crate) options: ListingOptions,
@@ -64,6 +66,10 @@ pub struct AppControllerRust {
     pub(crate) properties_text: QString,
     pub(crate) properties_visible: bool,
     pub(crate) filter_text: QString,
+    /// Hover-preview resolution: the path last requested and its
+    /// displayable URL once ready (empty while a WebP conversion runs).
+    pub(crate) preview_path: QString,
+    pub(crate) preview_url: QString,
 
     pub(crate) watcher: Option<aperture_core::watch::FolderWatcher>,
     pub(crate) settings_watcher: Option<aperture_core::watch::FileWatcher>,
@@ -107,6 +113,7 @@ impl Default for AppControllerRust {
 
         Self {
             entries: Vec::new(),
+            names: Vec::new(),
             visible: Vec::new(),
             filter: String::new(),
             options,
@@ -167,6 +174,8 @@ impl Default for AppControllerRust {
             properties_text: QString::default(),
             properties_visible: false,
             filter_text: QString::default(),
+            preview_path: QString::default(),
+            preview_url: QString::default(),
             watcher: None,
             settings_watcher: None,
             settings_watch_gen: Arc::new(AtomicU64::new(0)),
@@ -196,7 +205,9 @@ impl AppControllerRust {
         self.entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| needle.is_empty() || entry.name.to_lowercase().contains(&needle))
+            .filter(|(_, entry)| {
+                needle.is_empty() || entry.name(&self.names).to_lowercase().contains(&needle)
+            })
             .map(|(index, _)| index)
             .collect()
     }
@@ -207,19 +218,19 @@ impl AppControllerRust {
     pub(crate) fn append_visible(&mut self, start: usize) {
         let needle = self.filter.to_lowercase();
         for (index, entry) in self.entries.iter().enumerate().skip(start) {
-            if needle.is_empty() || entry.name.to_lowercase().contains(&needle) {
+            if needle.is_empty() || entry.name(&self.names).to_lowercase().contains(&needle) {
                 self.visible.push(index);
             }
         }
     }
 
     pub(crate) fn summary_text(&self) -> String {
-        let folders = self.entries.iter().filter(|entry| entry.is_dir).count();
+        let folders = self.entries.iter().filter(|entry| entry.is_dir()).count();
         let files = self.entries.len() - folders;
         let total: u64 = self
             .entries
             .iter()
-            .filter(|entry| !entry.is_dir)
+            .filter(|entry| !entry.is_dir())
             .map(|entry| entry.size)
             .sum();
         let mut parts = Vec::new();
@@ -243,7 +254,22 @@ impl AppControllerRust {
         }
     }
 
-    pub(crate) fn entry_at(&self, row: i32) -> Option<&FileEntry> {
+    /// Full path of a stored entry: current directory + arena name
+    /// (raw bytes on Unix, so non-UTF-8 names round-trip exactly).
+    pub(crate) fn entry_path(&self, entry: &ListingEntry) -> PathBuf {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            self.current
+                .join(std::ffi::OsStr::from_bytes(entry.name_bytes(&self.names)))
+        }
+        #[cfg(not(unix))]
+        {
+            self.current.join(&*entry.name(&self.names))
+        }
+    }
+
+    pub(crate) fn entry_at(&self, row: i32) -> Option<&ListingEntry> {
         let index = *self.visible.get(row as usize)?;
         self.entries.get(index)
     }

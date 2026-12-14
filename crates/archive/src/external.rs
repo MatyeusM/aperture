@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::archive::{ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractReport, enforce_limits};
-use crate::error::ArchiveError;
+use crate::ArchiveError;
+use crate::{ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractReport, enforce_limits};
 
 const SEVEN_ZIP_NAMES: [&str; 3] = ["7z", "7zz", "7za"];
 const UNRAR_NAMES: [&str; 1] = ["unrar"];
@@ -70,7 +70,7 @@ pub fn extract(
     // entry actually materialized, and report the bytes on disk.
     let mut actual_bytes: u64 = 0;
     for entry in &info.entries {
-        let relative = crate::archive::safe_relative_path(&entry.path)?;
+        let relative = crate::safe_relative_path(&entry.path)?;
         if relative.as_os_str().is_empty() {
             continue;
         }
@@ -478,7 +478,7 @@ fn parse_tool_time(value: &str) -> Option<SystemTime> {
         }
         digits.parse().ok()
     };
-    let secs = crate::entry::epoch_seconds_from_civil(
+    let secs = crate::epoch_seconds_from_civil(
         field(0, 4)?,
         field(5, 2)? as u32,
         field(8, 2)? as u32,

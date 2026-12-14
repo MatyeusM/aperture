@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 
 use crate::error::FsError;
 
+pub use aperture_archive::default_extract_dir;
+
 /// Reject names that would escape the parent or create ambiguous paths.
 pub fn validate_name(name: &str) -> Result<&str, FsError> {
     let trimmed = name.trim();
@@ -361,35 +363,10 @@ pub fn open_terminal_pid(dir: &Path) -> Result<u32, FsError> {
     }))
 }
 
-/// A non-colliding destination folder for extracting `archive`.
-pub fn default_extract_dir(archive: &Path) -> PathBuf {
-    let parent = archive.parent().unwrap_or_else(|| Path::new("."));
-    let name = archive
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "archive".into());
-    let lower = name.to_ascii_lowercase();
-    let stem = [
-        ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2", ".tzst", ".zip",
-        ".7z", ".rar", ".tar",
-    ]
-    .iter()
-    .find_map(|suffix| {
-        lower
-            .strip_suffix(suffix)
-            .map(|_| &name[..name.len() - suffix.len()])
-    })
-    .unwrap_or(&name);
-
-    unique_path(&parent.join(stem))
-        .unwrap_or_else(|_| parent.join(format!("{stem} (extracted {})", std::process::id())))
-}
-
-/// Zip `sources` into a new archive beside them and return its path.
-/// A single folder keeps its name (`sub/` → `sub.zip`); anything else
-/// (multiple items, a single file) becomes `Archive.zip`. The name is
-/// uniquified so an existing archive is never overwritten.
-pub fn create_archive(sources: &[PathBuf]) -> Result<PathBuf, FsError> {
+/// Destination for a new archive of `sources`: beside them, keeping a
+/// single folder's name (`sub/` → `sub.zip`), anything else becomes
+/// `Archive.zip`. Uniquified so an existing archive is never overwritten.
+pub fn archive_destination(sources: &[PathBuf]) -> Result<PathBuf, FsError> {
     let Some(first) = sources.first() else {
         return Err(FsError::message("Nothing to archive"));
     };
@@ -403,7 +380,14 @@ pub fn create_archive(sources: &[PathBuf]) -> Result<PathBuf, FsError> {
     } else {
         "Archive.zip".to_string()
     };
-    let destination = unique_path(&parent.join(name))?;
+    unique_path(&parent.join(name))
+}
+
+/// Zip `sources` into a new archive beside them and return its path.
+/// Only available in builds with native archive backends (the helper
+/// process); the UI routes creation through the helper instead.
+pub fn create_archive(sources: &[PathBuf]) -> Result<PathBuf, FsError> {
+    let destination = archive_destination(sources)?;
     crate::archive::create_archive(sources, &destination)
         .map_err(|error| FsError::message(error.to_string()))?;
     Ok(destination)

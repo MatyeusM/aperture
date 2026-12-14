@@ -3,23 +3,31 @@
 //! ZIP, TAR (plain, gzip, xz, bzip2, zstd), and 7z are handled natively. RAR
 //! uses `7z` when installed and falls back to `unrar`; a missing tool produces
 //! [`ArchiveError::MissingTool`] so the UI can explain what to install.
+//!
+//! This crate is linked into the shipped binary for its
+//! `--archive-helper` child-process mode (see `helper`): the UI process
+//! itself never parses archives, it delegates here via a one-shot
+//! child of the same executable.
 
+mod error;
 mod external;
 mod path;
 mod sevenz;
 mod tar;
 mod zip;
 
+pub mod helper;
+
+pub use error::ArchiveError;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub use path::{safe_join, safe_relative_path, sanitize_display_name};
-
-use crate::error::ArchiveError;
 
 /// Hard limits applied to every backend's declared metadata before any
 /// bytes are written. Without them a few-hundred-byte `.tar.zst` or `.7z`
@@ -51,7 +59,7 @@ pub(crate) fn enforce_limits(entries: &[ArchiveEntry]) -> Result<(), ArchiveErro
 }
 
 /// A supported archive container.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ArchiveFormat {
     Zip,
@@ -132,7 +140,7 @@ impl ArchiveFormat {
 }
 
 /// One entry inside an archive, already prepared for display.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchiveEntry {
     /// Safe-for-display path using `/` separators.
     pub path: String,
@@ -179,11 +187,11 @@ impl ArchiveEntry {
 }
 
 /// A complete archive listing.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchiveInfo {
     pub path: PathBuf,
     pub format: ArchiveFormat,
-    pub format_label: &'static str,
+    pub format_label: String,
     pub entries: Vec<ArchiveEntry>,
     pub total_size: u64,
     pub file_count: usize,
@@ -229,7 +237,7 @@ impl ArchiveInfo {
         Self {
             path: path.to_path_buf(),
             format,
-            format_label: format.label(),
+            format_label: format.label().to_string(),
             entries,
             total_size,
             file_count,
@@ -338,7 +346,7 @@ impl ArchiveInfo {
 }
 
 /// One folder level inside an archive.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchiveListing {
     /// Current folder inside the archive; empty at the root.
     pub path: String,
@@ -393,7 +401,7 @@ fn split_archive_path(path: &str) -> Vec<&str> {
 }
 
 /// What one extraction actually wrote.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExtractReport {
     pub destination: PathBuf,
     pub files: usize,
@@ -527,19 +535,40 @@ fn cache_marker(directory: &Path) -> PathBuf {
     directory.join(".aperture-complete")
 }
 
-/// One extraction lock per cache directory, so concurrent opens of the
-/// same archive cannot interleave writes into the same cached files.
-fn cache_lock(directory: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
-    use std::sync::{Arc, Mutex, OnceLock};
-    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = locks
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard
-        .entry(directory.to_path_buf())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
+/// An exclusive advisory lock on a file inside the cache directory.
+/// File locks (not in-process mutexes) so concurrent helper processes
+/// extracting the same archive cannot interleave writes either.
+struct FileLock {
+    file: fs::File,
+}
+
+fn lock_cache_dir(directory: &Path) -> Result<FileLock, ArchiveError> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(directory.join(".aperture-lock"))
+        .map_err(|error| ArchiveError::io(directory, error))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: fd owned by `file`; flock on a valid fd.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(ArchiveError::io(directory, std::io::Error::last_os_error()));
+        }
+    }
+    Ok(FileLock { file })
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // SAFETY: fd still owned by `file` at drop time.
+            unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
 }
 
 /// Extract the whole archive into the cache directory unless a previous
@@ -551,17 +580,16 @@ fn ensure_extracted(
     directory: &Path,
     password: Option<&str>,
 ) -> Result<(), ArchiveError> {
-    let lock = cache_lock(directory);
-    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let marker = cache_marker(directory);
-    if marker.exists() {
-        return Ok(());
-    }
     fs::create_dir_all(directory).map_err(|error| ArchiveError::io(directory, error))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
+    }
+    let _lock = lock_cache_dir(directory)?;
+    let marker = cache_marker(directory);
+    if marker.exists() {
+        return Ok(());
     }
     extract(archive, directory, password)?;
     fs::write(&marker, b"").map_err(|error| ArchiveError::io(&marker, error))?;
@@ -642,14 +670,12 @@ pub fn extract_temporary(
     cached_entry(&directory, &relative)
 }
 
-/// Copy selected entries out of an archive into a destination directory.
-///
-/// Only the named entries are copied; the rest of the archive stays in the
-/// private cache. Names collide-free via `ops::unique_path`. Blocking.
-pub fn extract_entries_to(
+/// Resolve selected entries to their extracted cache paths, without
+/// copying them anywhere. The caller copies the results to the final
+/// destination (plain file operations, no parsing). Blocking.
+pub fn cached_entry_sources(
     archive: &Path,
     entries: &[String],
-    destination: &Path,
     password: Option<&str>,
 ) -> Result<Vec<PathBuf>, ArchiveError> {
     let directory = archive_cache_dir(archive, password);
@@ -672,11 +698,7 @@ pub fn extract_entries_to(
         }
         sources.push(source);
     }
-    if sources.is_empty() {
-        return Ok(Vec::new());
-    }
-    crate::ops::transfer(&sources, destination, false)
-        .map_err(|error| ArchiveError::message(error.to_string()))
+    Ok(sources)
 }
 
 /// The single top-level name shared by every entry, if there is exactly
@@ -708,19 +730,75 @@ fn single_top_level_name(entries: &[ArchiveEntry]) -> Option<String> {
 /// exists beside it, so extraction can never overwrite or merge into
 /// unrelated sibling files. Listing failures (e.g. an encrypted archive
 /// with no password yet) fall back to the wrapper.
+/// A non-colliding destination folder for extracting `archive`.
+pub fn default_extract_dir(archive: &Path) -> PathBuf {
+    let parent = archive.parent().unwrap_or_else(|| Path::new("."));
+    let name = archive
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "archive".into());
+    let lower = name.to_ascii_lowercase();
+    let stem = [
+        ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2", ".tzst", ".zip",
+        ".7z", ".rar", ".tar",
+    ]
+    .iter()
+    .find_map(|suffix| {
+        lower
+            .strip_suffix(suffix)
+            .map(|_| &name[..name.len() - suffix.len()])
+    })
+    .unwrap_or(&name);
+
+    unique_extract_path(&parent.join(stem))
+}
+
+/// First free variant of `base` (`name`, `name (2)`, …), falling back to
+/// a pid-suffixed name. Local copy of core's collision uniquifier so
+/// this crate stays dependency-free of the filesystem-ops layer.
+fn unique_extract_path(base: &Path) -> PathBuf {
+    if fs::symlink_metadata(base).is_err() {
+        return base.to_path_buf();
+    }
+    let parent = base.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = base
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "archive".into());
+    let (stem, suffix) = match file_name.rfind('.') {
+        Some(at) if at > 0 => (&file_name[..at], &file_name[at..]),
+        _ => (&file_name[..], ""),
+    };
+    for index in 2..10_000 {
+        let candidate = parent.join(format!("{stem} ({index}){suffix}"));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{stem} (extracted {}){suffix}", std::process::id()))
+}
+
 pub fn extraction_destination(archive: &Path, password: Option<&str>) -> PathBuf {
+    match list(archive, password) {
+        Ok(info) => extraction_destination_from_entries(archive, &info.entries),
+        Err(_) => crate::default_extract_dir(archive),
+    }
+}
+
+/// [`extraction_destination`] from an already-fetched listing (the UI
+/// computes it from the helper-process listing without re-reading the
+/// archive header in-process).
+pub fn extraction_destination_from_entries(archive: &Path, entries: &[ArchiveEntry]) -> PathBuf {
     let parent = archive
         .parent()
         .map(|parent| parent.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
-    let flattened = list(archive, password)
-        .ok()
-        .and_then(|info| single_top_level_name(&info.entries))
+    let flattened = single_top_level_name(entries)
         .is_some_and(|top| fs::symlink_metadata(parent.join(&top)).is_err());
     if flattened {
         return parent;
     }
-    crate::ops::default_extract_dir(archive)
+    crate::default_extract_dir(archive)
 }
 
 /// Write `sources` (files and folder trees) into a new ZIP archive at
@@ -777,8 +855,57 @@ pub(crate) fn password_or_empty(password: Option<&str>) -> sevenz_rust2::Passwor
 
 /// DOS timestamps have no timezone. Treating them as UTC is predictable and
 /// avoids DST ambiguity when the same archive is read in different sessions.
+/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
+/// algorithm). Callers validate month/day ranges first.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let mp = ((month + 9) % 12) as i64;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Seconds since the Unix epoch for a UTC civil date-time, with range
+/// validation (including month lengths and leap years).
+pub(crate) fn epoch_seconds_from_civil(
+    year: i64,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+) -> Option<i64> {
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return None,
+    };
+    if day == 0 || day > days_in_month {
+        return None;
+    }
+    Some(
+        days_from_civil(year, month, day) * 86_400
+            + hour as i64 * 3_600
+            + minute as i64 * 60
+            + second as i64,
+    )
+}
+
 pub(crate) fn zip_time_to_system_time(time: ::zip::DateTime) -> Option<SystemTime> {
-    let secs = crate::entry::epoch_seconds_from_civil(
+    let secs = crate::epoch_seconds_from_civil(
         time.year().into(),
         time.month().into(),
         time.day().into(),
@@ -1025,5 +1152,18 @@ mod tests {
         assert_eq!(root.hidden_count, 1);
         assert_eq!(root.entries[0].name, ".config");
         assert!(!root.entries.iter().any(|entry| entry.path.contains("..")));
+    }
+
+    #[test]
+    fn civil_conversions_validate() {
+        assert_eq!(epoch_seconds_from_civil(1970, 1, 1, 0, 0, 0), Some(0));
+        assert_eq!(
+            epoch_seconds_from_civil(2000, 1, 1, 0, 0, 0),
+            Some(946_684_800)
+        );
+        assert!(epoch_seconds_from_civil(2024, 2, 29, 12, 30, 15).is_some());
+        assert_eq!(epoch_seconds_from_civil(2023, 2, 29, 0, 0, 0), None);
+        assert_eq!(epoch_seconds_from_civil(2024, 13, 1, 0, 0, 0), None);
+        assert_eq!(epoch_seconds_from_civil(2024, 1, 1, 24, 0, 0), None);
     }
 }

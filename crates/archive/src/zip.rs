@@ -3,15 +3,15 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use crate::archive::path::{
+use crate::ArchiveError;
+use crate::path::{
     create_regular_file, create_symlink, ensure_directory, prepare_parent,
     resolve_symlink_target_with_links, safe_relative_path,
 };
-use crate::archive::{
+use crate::{
     ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractReport, MAX_ENTRIES, MAX_SYMLINK_TARGET_BYTES,
     MAX_TOTAL_BYTES, enforce_limits, zip_time_to_system_time,
 };
-use crate::error::ArchiveError;
 
 pub fn list(path: &Path, format: ArchiveFormat) -> Result<ArchiveInfo, ArchiveError> {
     let file = File::open(path).map_err(|error| ArchiveError::io(path, error))?;
@@ -530,7 +530,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let archive = dir.path().join("payload.rar");
         make_zip(&archive, &[("hello.txt", b"hi")]);
-        let info = crate::archive::list(&archive, None).unwrap();
+        let info = crate::list(&archive, None).unwrap();
         assert_eq!(info.format, ArchiveFormat::Zip);
         assert_eq!(info.file_count, 1);
     }

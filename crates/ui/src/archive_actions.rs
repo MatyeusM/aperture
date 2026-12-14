@@ -61,11 +61,7 @@ impl ArchiveModel {
         std::thread::spawn(move || {
             let started = Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                aperture_core::archive::extract_temporary(
-                    &archive,
-                    &entry_path,
-                    password.as_deref(),
-                )
+                crate::archive_client::extract_temporary(&archive, &entry_path, password.as_deref())
             }))
             .unwrap_or_else(|_| {
                 Err(aperture_core::error::ArchiveError::Corrupt(
@@ -120,7 +116,7 @@ impl ArchiveModel {
         std::thread::spawn(move || {
             let started = Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                aperture_core::archive::extract_entries_to(
+                crate::archive_client::extract_entries_to(
                     &archive,
                     &entries,
                     &destination,
@@ -166,7 +162,7 @@ impl ArchiveModel {
     }
 
     /// Extract a browser row beside the archive (see
-    /// `archive::extraction_destination` for the single-root rule).
+    /// `archive::extraction_destination_from_entries` for the single-root rule).
     pub fn extract_here(self: Pin<&mut Self>, path: cxx_qt_lib::QString) {
         self.extract_archive(PathBuf::from(path.to_string()), true);
     }
@@ -184,9 +180,14 @@ impl ArchiveModel {
         std::thread::spawn(move || {
             let started = Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let destination =
-                    aperture_core::archive::extraction_destination(&path, password.as_deref());
-                aperture_core::archive::extract(&path, &destination, password.as_deref())
+                let destination = match crate::archive_client::list(&path, password.as_deref()) {
+                    Ok(info) => aperture_core::archive::extraction_destination_from_entries(
+                        &path,
+                        &info.entries,
+                    ),
+                    Err(_) => aperture_core::ops::default_extract_dir(&path),
+                };
+                crate::archive_client::extract(&path, &destination, password.as_deref())
                     .map(|report| (destination, report))
             }))
             .unwrap_or_else(|_| {

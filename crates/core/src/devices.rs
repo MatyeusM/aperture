@@ -3,11 +3,13 @@
 //! Network shares and pseudo filesystems are deliberately excluded for v1.
 //! Enumerating disks can block on an unready volume, so the bridge must call
 //! this from a worker, never from the Qt thread.
+//!
+//! Enumeration parses `/proc/self/mountinfo` directly and sizes mounts with
+//! `statvfs` — no disk-enumeration dependency.
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use sysinfo::Disks;
 
 use crate::entry::human_size;
 
@@ -30,41 +32,52 @@ pub struct Device {
     pub read_only: bool,
 }
 
+/// One parsed `/proc/self/mountinfo` entry (all mounts, unfiltered).
+#[derive(Debug, Clone, PartialEq)]
+struct MountInfo {
+    mount_point: PathBuf,
+    file_system: String,
+    source: String,
+    read_only: bool,
+}
+
 /// Enumerate mounted local drives. Blocking; call from a worker.
 pub fn devices() -> Vec<Device> {
-    let Ok(disks) = Disks::new_with_refreshed_list() else {
-        eprintln!("aperture: disk enumeration failed; Devices section will be empty");
+    let Ok(text) = std::fs::read_to_string("/proc/self/mountinfo") else {
+        eprintln!("aperture: mountinfo unreadable; Devices section will be empty");
         return Vec::new();
     };
 
     let mut collected: Vec<(String, Device)> = Vec::new();
-    for disk in &disks {
-        let mount = disk.mount_point();
-        let file_system = disk.file_system().to_string_lossy().to_string();
-        if !is_local_device(mount, &file_system) {
+    for mount in parse_mountinfo(&text) {
+        if !is_local_device(&mount.mount_point, &mount.file_system) {
             continue;
         }
+        let Some((total_space, available_space)) = statfs_spaces(&mount.mount_point) else {
+            continue;
+        };
 
-        let raw_name = disk.name().to_string_lossy().to_string();
+        let raw_name = mount.source.clone();
         let key = if raw_name.trim().is_empty() {
-            format!("mount:{}", mount.display())
+            format!("mount:{}", mount.mount_point.display())
         } else {
             raw_name.trim().to_string()
         };
-        let device = Device::from_disk(disk, &raw_name);
+        let device = Device::from_mount(&mount, total_space, available_space.min(total_space));
 
         // Btrfs subvolumes and bind mounts show up as separate entries for
-        // one backing device. `key` is sysinfo's device name for the share
-        // (the /dev source other subvolume mounts of the same pool also
-        // report); keep only the shortest mount point among entries with
-        // the same key whose paths nest. Distinct drives have distinct
-        // device sources, so two drives that merely share a friendly
-        // label and nest (both called "Backup") are both kept.
+        // one backing device. `key` is the mount source (the /dev source
+        // other subvolume mounts of the same pool also report); keep only
+        // the shortest mount point among entries with the same key whose
+        // paths nest. Distinct drives have distinct sources, so two
+        // drives that merely share a friendly label and nest (both called
+        // "Backup") are both kept.
         if let Some((_, existing)) = collected.iter_mut().find(|(existing_key, existing)| {
             *existing_key == key
-                && (existing.path.starts_with(mount) || mount.starts_with(&existing.path))
+                && (existing.path.starts_with(&mount.mount_point)
+                    || mount.mount_point.starts_with(&existing.path))
         }) {
-            if mount.as_os_str().len() < existing.path.as_os_str().len() {
+            if mount.mount_point.as_os_str().len() < existing.path.as_os_str().len() {
                 *existing = device;
             }
         } else {
@@ -85,32 +98,31 @@ pub fn devices() -> Vec<Device> {
 }
 
 impl Device {
-    fn from_disk(disk: &sysinfo::Disk, raw_name: &str) -> Self {
-        let mount = disk.mount_point();
-        let file_system = disk.file_system().to_string_lossy().to_string();
-        let total_space = disk.total_space();
-        // Some filesystems (quotas, subvolume views) report more available
-        // than total; clamp so the sidebar never shows >100% free.
-        let available_space = disk.available_space().min(total_space);
-        let name = friendly_name(mount, raw_name);
+    fn from_mount(mount: &MountInfo, total_space: u64, available_space: u64) -> Self {
+        let removable = is_removable(&mount.source);
+        let name = friendly_name(&mount.mount_point, &mount.source);
 
-        let mut description = if file_system.is_empty() {
-            format!("Unknown filesystem · {}", mount.display())
+        let mut description = if mount.file_system.is_empty() {
+            format!("Unknown filesystem · {}", mount.mount_point.display())
         } else {
-            format!("{} · {}", file_system.to_uppercase(), mount.display())
+            format!(
+                "{} · {}",
+                mount.file_system.to_uppercase(),
+                mount.mount_point.display()
+            )
         };
-        if disk.is_removable() {
+        if removable {
             description = format!("Removable · {description}");
         }
-        if disk.is_read_only() {
+        if mount.read_only {
             description = format!("Read-only · {description}");
         }
 
         Self {
             // Debug escapes invalid UTF-8 distinctly, unlike display().
-            id: format!("device:{mount:?}"),
+            id: format!("device:{:?}", mount.mount_point),
             name,
-            path: mount.to_path_buf(),
+            path: mount.mount_point.clone(),
             icon: "harddisk".into(),
             description,
             detail: format!(
@@ -119,13 +131,119 @@ impl Device {
                 human_size(total_space)
             ),
             total_label: human_size(total_space).replace(' ', "\u{2009}"),
-            file_system,
+            file_system: mount.file_system.clone(),
             total_space,
             available_space,
-            removable: disk.is_removable(),
-            read_only: disk.is_read_only(),
+            removable,
+            read_only: mount.read_only,
         }
     }
+}
+
+/// Parse mountinfo text. Lines without the ` - ` separator or with too
+/// few fields are skipped; octal escapes in root/mountpoint/source are
+/// decoded.
+fn parse_mountinfo(text: &str) -> Vec<MountInfo> {
+    let mut mounts = Vec::new();
+    for line in text.lines() {
+        let Some((left, right)) = line.split_once(" - ") else {
+            continue;
+        };
+        let fields: Vec<&str> = left.split_whitespace().collect();
+        if fields.len() < 6 {
+            continue;
+        }
+        let right_fields: Vec<&str> = right.split_whitespace().collect();
+        if right_fields.len() < 2 {
+            continue;
+        }
+        let read_only = fields[5].split(',').any(|option| option == "ro");
+        mounts.push(MountInfo {
+            mount_point: PathBuf::from(unescape_mount(fields[4])),
+            file_system: right_fields[0].to_string(),
+            source: unescape_mount(right_fields[1]),
+            read_only,
+        });
+    }
+    mounts
+}
+
+/// Decode mountinfo octal escapes (`\040` = space, `\011` = tab, …).
+fn unescape_mount(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' && index + 3 < bytes.len() {
+            let digits = &bytes[index + 1..index + 4];
+            if digits.iter().all(|byte| (b'0'..=b'7').contains(byte)) {
+                let value = digits.iter().fold(0u8, |acc, byte| acc * 8 + (byte - b'0'));
+                out.push(value);
+                index += 4;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(unix)]
+fn statfs_spaces(mount: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(mount.as_os_str().as_bytes()).ok()?;
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: c_path is NUL-terminated; stats is valid writable storage.
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stats) } != 0 {
+        return None;
+    }
+    let total = (stats.f_blocks as u64).checked_mul(stats.f_bsize as u64)?;
+    let available = (stats.f_bavail as u64).checked_mul(stats.f_bsize as u64)?;
+    Some((total, available))
+}
+
+#[cfg(not(unix))]
+fn statfs_spaces(_mount: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// `/sys/block` candidates for a device source: the device itself, the
+/// disk with a trailing partition number stripped (`sda1` → `sda`), and
+/// the nvme/mmcblk disk (`nvme0n1p2` → `nvme0n1`).
+fn removable_candidates(source: &str) -> Vec<String> {
+    let Some(base) = Path::new(source).file_name() else {
+        return Vec::new();
+    };
+    let base = base.to_string_lossy().into_owned();
+    let mut candidates = vec![base.clone()];
+    let trimmed = base
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .to_string();
+    if trimmed != base && !trimmed.is_empty() {
+        candidates.push(trimmed);
+    }
+    if let Some(index) = base.rfind('p') {
+        let suffix = &base[index + 1..];
+        if !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+            let disk = base[..index].to_string();
+            if !candidates.contains(&disk) {
+                candidates.push(disk);
+            }
+        }
+    }
+    candidates
+}
+
+fn is_removable(source: &str) -> bool {
+    if !source.starts_with("/dev/") {
+        return false;
+    }
+    removable_candidates(source).iter().any(|candidate| {
+        std::fs::read_to_string(format!("/sys/block/{candidate}/removable"))
+            .map(|value| value.trim() == "1")
+            .unwrap_or(false)
+    })
 }
 
 fn friendly_name(mount: &Path, raw_name: &str) -> String {
@@ -281,5 +399,35 @@ mod tests {
         let label = human_size(916_000_000_000).replace(' ', "\u{2009}");
         assert!(label.contains('\u{2009}'));
         assert!(!label.contains(' '));
+    }
+
+    #[test]
+    fn mountinfo_parses_fields_and_unescapes() {
+        let text = "\
+24 1 0:22 / /sys rw,nosuid,nodev,noexec,relatime - sysfs sysfs rw
+36 25 0:32 / / rw,relatime,space_cache=v2 - btrfs /dev/nvme0n1p2 rw,subvolid=257,subvol=/@
+40 36 8:1 / /run/media/matth/My\\040Drive ro,relatime - exfat /dev/sda1 rw
+garbage line without separator";
+        let mounts = parse_mountinfo(text);
+        assert_eq!(mounts.len(), 3);
+        assert_eq!(mounts[1].mount_point, Path::new("/"));
+        assert_eq!(mounts[1].file_system, "btrfs");
+        assert_eq!(mounts[1].source, "/dev/nvme0n1p2");
+        assert!(!mounts[1].read_only);
+        assert_eq!(
+            mounts[2].mount_point,
+            Path::new("/run/media/matth/My Drive")
+        );
+        assert_eq!(mounts[2].file_system, "exfat");
+        assert!(mounts[2].read_only);
+    }
+
+    #[test]
+    fn removable_candidates_cover_partitions_and_nvme() {
+        assert_eq!(removable_candidates("/dev/sda1"), ["sda1", "sda"]);
+        assert!(removable_candidates("/dev/nvme0n1p2").contains(&"nvme0n1".to_string()));
+        assert!(removable_candidates("/dev/mmcblk0p1").contains(&"mmcblk0".to_string()));
+        assert!(!is_removable("tmpfs"));
+        assert!(!is_removable("/dev/definitely-not-a-device-xyz"));
     }
 }

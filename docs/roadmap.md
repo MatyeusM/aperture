@@ -45,16 +45,16 @@
 - [ ] opening files directly from archives
 - [ ] undo journal
 - [ ] overwrite/conflict dialog
-- [ ] hover previews, then image, PDF and document previews. Hovering a
-      previewable file for ~5 s opens a preview popup near the mouse cursor,
-      sized to as much of the application window as possible without
-      overlapping the cursor itself, with an accent frame around the content
+- [x] image hover previews: hovering an image file for ~3 s opens a preview
+      near the file, sized to what the window allows without overlapping the
+      cursor resting on the cell, with an accent frame around the content
+- [ ] PDF and document hover previews, reusing the same popup placement
 - [ ] folder child counts, with a bounded fast pass and streamed `dataChanged`
 - [ ] packaging and portal integration
 
 ## Performance budgets
 
-- Binary: hard cap 15 MiB, target at or below 10 MiB (currently ~9.7 MiB).
+- Binary: hard cap 15 MiB, target at or below 10 MiB (currently ~8.3 MiB).
 - Idle memory: measure first, then target at or below 60 MiB RSS.
 - First paint of a cached or local folder: under 120 ms.
 - A 100k-entry directory: smooth scrolling at display refresh rate.
@@ -62,12 +62,9 @@
 
 ## Known issues / TODO
 
-- **Snap scroll is broken.** Both views move one row per notch and animate
-  to `ListView.Beginning`, but after a couple of notches the scroll drops
-  out of snapping. Replace the QML `NumberAnimation` approach with an
-  event filter like Folio's `KineticScroll`: accumulate wheel deltas into a
-  target row, ease `contentY` to that row, and keep accumulating while an
-  animation is in flight.
+- None currently tracked. (Snap scrolling now accumulates fractional
+  wheel deltas into whole rows in both views; hover previews remain a
+  Milestone 2 idea above.)
 
 ## Explicit non-goals
 

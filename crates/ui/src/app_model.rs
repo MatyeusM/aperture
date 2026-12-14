@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use std::path::PathBuf;
 
-use aperture_core::entry::{FileEntry, FileKind, format_modified, human_size};
+use aperture_core::entry::{FileEntry, FileKind, ListingEntry, format_modified, human_size};
 use aperture_core::listing::ListingFingerprint;
 use aperture_core::sort::{SortKey, entry_ordering, sort_entries};
 use cxx_qt::CxxQtType;
@@ -28,7 +28,6 @@ const ROLE_DESCRIPTION: i32 = 0x010B;
 const ROLE_HIDDEN: i32 = 0x010C;
 const ROLE_IS_IMAGE: i32 = 0x010D;
 const ROLE_IS_ARCHIVE: i32 = 0x010E;
-const ROLE_EXTENSION: i32 = 0x010F;
 const ROLE_IS_DESKTOP: i32 = 0x0110;
 pub(crate) const ROLE_ITEM_COUNT: i32 = 0x0111;
 
@@ -48,7 +47,8 @@ pub(crate) struct BatchCounts {
 impl AppController {
     pub(crate) fn apply_batch(
         mut self: Pin<&mut Self>,
-        entries: Vec<FileEntry>,
+        mut entries: Vec<ListingEntry>,
+        names_chunk: Vec<u8>,
         counts: BatchCounts,
         done: bool,
         sort: SortKey,
@@ -78,6 +78,7 @@ impl AppController {
             {
                 let mut rust = self.as_mut().rust_mut();
                 rust.entries.clear();
+                rust.names.clear();
                 rust.visible.clear();
                 rust.cleared_generation = generation;
                 rust.cache_applied = false;
@@ -97,24 +98,32 @@ impl AppController {
             }
             {
                 let mut rust = self.as_mut().rust_mut();
+                let base = rust.names.len() as u32;
+                for entry in &mut entries {
+                    entry.name_start += base;
+                }
+                rust.names.extend(names_chunk);
                 rust.entries.extend(entries);
                 rust.hidden_count = hidden as i32;
                 rust.listing_fingerprint = fingerprint;
                 rust.listing_total_size = total;
                 if !presorted {
-                    sort_entries(&mut rust.entries, sort, ascending);
+                    let names = std::mem::take(&mut rust.names);
+                    sort_entries(&mut rust.entries, &names, sort, ascending);
+                    rust.names = names;
                 }
                 rust.rebuild_visible();
                 // Estimate before cloning: a listing over the cache byte
                 // budget would be rejected on insert, so don't pay for
                 // the clone (on this thread) in the first place.
-                if aperture_core::listing::estimated_entries_bytes(&rust.entries)
+                if aperture_core::listing::estimated_entries_bytes(&rust.entries, rust.names.len())
                     <= aperture_core::listing::MAX_RECENT_LISTING_BYTES
                 {
                     let key = aperture_core::listing::listing_key(&rust.current, &rust.options);
                     let listing = aperture_core::listing::DirectoryListing {
                         path: rust.current.clone(),
                         entries: rust.entries.clone(),
+                        names: rust.names.clone(),
                         hidden_count: hidden,
                         total_size: total,
                         fingerprint,
@@ -138,7 +147,8 @@ impl AppController {
                 let added = entries
                     .iter()
                     .filter(|entry| {
-                        needle.is_empty() || entry.name.to_lowercase().contains(&needle)
+                        needle.is_empty()
+                            || entry.name(&names_chunk).to_lowercase().contains(&needle)
                     })
                     .count() as i32;
                 (self.entries.len(), added)
@@ -154,6 +164,11 @@ impl AppController {
             }
             {
                 let mut rust = self.as_mut().rust_mut();
+                let base = rust.names.len() as u32;
+                for entry in &mut entries {
+                    entry.name_start += base;
+                }
+                rust.names.extend(names_chunk);
                 rust.entries.extend(entries);
                 rust.hidden_count = hidden as i32;
                 rust.append_visible(start);
@@ -219,7 +234,6 @@ fn emit_row_changed(object: &mut Pin<&mut AppController>, row: usize) {
         ROLE_HIDDEN,
         ROLE_IS_IMAGE,
         ROLE_IS_ARCHIVE,
-        ROLE_EXTENSION,
         ROLE_IS_DESKTOP,
         ROLE_ITEM_COUNT,
     ] {
@@ -239,37 +253,54 @@ impl AppController {
     /// Apply watcher-resolved name changes to the live model with
     /// structural signals (insert/remove at the sorted position,
     /// dataChanged in place), keeping the listing fingerprint and total
-    /// size in step so later full comparisons stay valid.
+    /// size in step so later full comparisons stay valid. Entries are
+    /// matched by name (all are direct children of the current folder);
+    /// replacements/moves reuse the existing arena name range.
     pub(crate) fn apply_watch_changes(mut self: Pin<&mut Self>, changes: Vec<WatchChange>) {
         use std::cmp::Ordering;
 
         let sort = self.options.sort;
         let ascending = self.options.ascending;
         let needle = self.filter.to_lowercase();
-        let passes =
-            |entry: &FileEntry| needle.is_empty() || entry.name.to_lowercase().contains(&needle);
+        let parent = self.current.clone();
         let mut changed_any = false;
         let mut inserted_dir = false;
         let mut hidden_delta: i32 = 0;
 
         for change in changes {
             let path = change.path;
-            // (storage position, rendered hash, is_dir, size, item_count,
-            // visible row) of the stored entry for this path, if any.
+            let target_name: Vec<u8> = {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::ffi::OsStrExt;
+                    path.file_name()
+                        .map(|name| name.as_bytes().to_vec())
+                        .unwrap_or_default()
+                }
+                #[cfg(not(unix))]
+                {
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned().into_bytes())
+                        .unwrap_or_default()
+                }
+            };
+            // (storage position, name range, rendered hash, is_dir, size,
+            // item_count, visible row) of the stored entry, if any.
             let existing = {
                 let pinned = self.as_ref();
                 let rust = pinned.rust();
                 rust.entries
                     .iter()
-                    .position(|entry| entry.path == path)
+                    .position(|entry| entry.name_bytes(&rust.names) == target_name.as_slice())
                     .map(|pos| {
                         let old = &rust.entries[pos];
                         (
                             pos,
-                            old.rendered_hash(),
-                            old.is_dir,
+                            (old.name_start, old.name_len),
+                            old.rendered_hash(&parent, &rust.names),
+                            old.is_dir(),
                             old.size,
-                            old.item_count,
+                            old.item_count(),
                             rust.visible.iter().position(|&index| index == pos),
                         )
                     })
@@ -281,7 +312,7 @@ impl AppController {
                         hidden_delta += 1;
                     }
                 }
-                (Some((pos, old_hash, old_is_dir, old_size, _, old_row)), None) => {
+                (Some((pos, _, old_hash, old_is_dir, old_size, _, old_row)), None) => {
                     if let Some(row) = old_row {
                         unsafe {
                             self.as_mut().begin_remove_rows(
@@ -320,18 +351,27 @@ impl AppController {
                     let new_hash = new_entry.rendered_hash();
                     let new_is_dir = new_entry.is_dir;
                     let new_size = new_entry.size;
+                    let new_passes =
+                        needle.is_empty() || new_entry.name().to_lowercase().contains(&needle);
                     let insert_pos = {
+                        let mut scratch: Vec<u8> = Vec::new();
+                        let candidate = ListingEntry::from_file_entry(&new_entry, &mut scratch);
                         let pinned = self.as_ref();
                         let rust = pinned.rust();
                         rust.entries
                             .iter()
                             .take_while(|entry| {
-                                entry_ordering(entry, &new_entry, sort, ascending)
-                                    != Ordering::Greater
+                                entry_ordering(
+                                    entry,
+                                    &rust.names,
+                                    &candidate,
+                                    &scratch,
+                                    sort,
+                                    ascending,
+                                ) != Ordering::Greater
                             })
                             .count()
                     };
-                    let new_passes = passes(&new_entry);
                     let new_row = if new_passes {
                         let pinned = self.as_ref();
                         let rust = pinned.rust();
@@ -356,7 +396,8 @@ impl AppController {
                             }
                             rust.visible.insert(new_row, insert_pos);
                         }
-                        rust.entries.insert(insert_pos, new_entry);
+                        let candidate = ListingEntry::from_file_entry(&new_entry, &mut rust.names);
+                        rust.entries.insert(insert_pos, candidate);
                         rust.listing_fingerprint.add_hash(new_hash);
                         if !new_is_dir {
                             rust.listing_total_size =
@@ -372,7 +413,7 @@ impl AppController {
                     changed_any = true;
                 }
                 (
-                    Some((pos, old_hash, old_is_dir, old_size, old_count, old_row)),
+                    Some((pos, old_range, old_hash, old_is_dir, old_size, old_count, old_row)),
                     Some(new_entry),
                 ) => {
                     let new_hash = new_entry.rendered_hash();
@@ -381,6 +422,14 @@ impl AppController {
                     }
                     let new_is_dir = new_entry.is_dir;
                     let new_size = new_entry.size;
+                    // Candidate sharing the old name range (same path),
+                    // for ordering comparisons against the main arena.
+                    let mut candidate = ListingEntry::from_file_entry_reusing(
+                        &new_entry,
+                        &mut Vec::new(),
+                        Some(old_range),
+                    );
+                    candidate.set_item_count(old_count);
                     // Position among the remaining entries, if the old
                     // one were removed.
                     let target = {
@@ -391,15 +440,19 @@ impl AppController {
                             .enumerate()
                             .filter(|(index, _)| *index != pos)
                             .take_while(|(_, entry)| {
-                                entry_ordering(entry, &new_entry, sort, ascending)
-                                    != Ordering::Greater
+                                entry_ordering(
+                                    entry,
+                                    &rust.names,
+                                    &candidate,
+                                    &rust.names,
+                                    sort,
+                                    ascending,
+                                ) != Ordering::Greater
                             })
                             .count()
                     };
                     if target == pos {
                         // Same sorted position: replace in place.
-                        let mut new_entry = new_entry;
-                        new_entry.item_count = old_count;
                         {
                             let mut rust = self.as_mut().rust_mut();
                             rust.listing_fingerprint.remove_hash(old_hash);
@@ -412,7 +465,7 @@ impl AppController {
                                 rust.listing_total_size =
                                     rust.listing_total_size.saturating_add(new_size);
                             }
-                            rust.entries[pos] = new_entry;
+                            rust.entries[pos] = candidate;
                         }
                         if let Some(row) = old_row {
                             emit_row_changed(&mut self, row);
@@ -451,9 +504,8 @@ impl AppController {
                             }
                         }
 
-                        let mut new_entry = new_entry;
-                        new_entry.item_count = old_count;
-                        let new_passes = passes(&new_entry);
+                        let new_passes =
+                            needle.is_empty() || new_entry.name().to_lowercase().contains(&needle);
                         let new_row = if new_passes {
                             let pinned = self.as_ref();
                             let rust = pinned.rust();
@@ -478,7 +530,7 @@ impl AppController {
                                 }
                                 rust.visible.insert(new_row, target);
                             }
-                            rust.entries.insert(target, new_entry);
+                            rust.entries.insert(target, candidate);
                             rust.listing_fingerprint.add_hash(new_hash);
                             if !new_is_dir {
                                 rust.listing_total_size =
@@ -523,29 +575,28 @@ impl AppController {
             return QVariant::default();
         };
         match role {
-            ROLE_NAME => variant::text(&entry.name),
-            ROLE_PATH => variant::text(&entry.path.to_string_lossy()),
-            ROLE_IS_DIR => variant::flag(entry.is_dir),
-            ROLE_IS_SYMLINK => variant::flag(entry.is_symlink),
+            ROLE_NAME => variant::text(&entry.name(&self.names)),
+            ROLE_PATH => variant::text(&self.entry_path(entry).to_string_lossy()),
+            ROLE_IS_DIR => variant::flag(entry.is_dir()),
+            ROLE_IS_SYMLINK => variant::flag(entry.is_symlink()),
             ROLE_SIZE => variant::number(entry.size as i64),
             ROLE_SIZE_LABEL => {
-                if entry.is_dir {
+                if entry.is_dir() {
                     variant::text("")
                 } else {
                     variant::text(&human_size(entry.size))
                 }
             }
-            ROLE_MODIFIED => variant::text(&format_modified(entry.modified)),
+            ROLE_MODIFIED => variant::text(&format_modified(entry.modified())),
             ROLE_KIND => variant::text(entry.kind.label()),
-            ROLE_KIND_LABEL => variant::text(entry.description),
-            ROLE_ICON_NAME => variant::text(entry.icon),
-            ROLE_DESCRIPTION => variant::text(entry.description),
-            ROLE_HIDDEN => variant::flag(entry.hidden),
+            ROLE_KIND_LABEL => variant::text(entry.description()),
+            ROLE_ICON_NAME => variant::text(entry.icon()),
+            ROLE_DESCRIPTION => variant::text(entry.description()),
+            ROLE_HIDDEN => variant::flag(entry.hidden()),
             ROLE_IS_IMAGE => variant::flag(entry.kind == FileKind::Image),
             ROLE_IS_ARCHIVE => variant::flag(entry.kind == FileKind::Archive),
-            ROLE_EXTENSION => variant::text(&entry.extension),
             ROLE_IS_DESKTOP => variant::flag(entry.kind == FileKind::Desktop),
-            ROLE_ITEM_COUNT => match entry.item_count {
+            ROLE_ITEM_COUNT => match entry.item_count() {
                 Some(count) => variant::number(count as i64),
                 None => QVariant::default(),
             },
@@ -570,7 +621,6 @@ impl AppController {
             (ROLE_HIDDEN, "hidden"),
             (ROLE_IS_IMAGE, "isImage"),
             (ROLE_IS_ARCHIVE, "isArchive"),
-            (ROLE_EXTENSION, "extension"),
             (ROLE_IS_DESKTOP, "isDesktop"),
             (ROLE_ITEM_COUNT, "itemCount"),
         ] {

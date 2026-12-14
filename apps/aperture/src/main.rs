@@ -2,9 +2,21 @@
 //!
 //! This crate is the glue between `aperture-core` (settings, theme, system
 //! detection) and `aperture-ui` (the Qt/QML view). It owns only the boot
-//! sequence; everything else lives in one of the two workspace crates.
+//! sequence; everything else lives in the workspace crates. It also
+//! doubles as the archive-helper process (`aperture-archive`'s helper
+//! protocol): the UI re-executes this binary with `--archive-helper`
+//! so untrusted archive parsing never runs in the UI process, without
+//! shipping a second binary.
 
 fn main() {
+    // Archive-helper child processes (--archive-helper) must exit
+    // before any settings/theme/Qt initialization.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--archive-helper")
+    {
+        std::process::exit(aperture_core::archive::helper::run());
+    }
     let system = aperture_core::system::detect();
     let mut settings = aperture_core::Settings::load(&system);
     // Optional initial folder (used by "Open in new window" from the

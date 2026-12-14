@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/aperture", "crates/core", "crates/ui"]
+members = ["apps/aperture", "crates/archive", "crates/core", "crates/ui"]
 default-members = ["apps/aperture"]
 
 [workspace.package]
@@ -15,6 +15,7 @@ description = "A keyboard-first file manager, archive browser, and image viewer"
 # needs a relative `../` path. Everything else belongs to the single crate
 # that uses it.
 [workspace.dependencies]
+aperture-archive = { path = "crates/archive" }
 aperture-core = { path = "crates/core" }
 aperture-ui = { path = "crates/ui" }
 

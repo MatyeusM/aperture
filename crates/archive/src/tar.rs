@@ -4,12 +4,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::archive::path::{resolve_symlink_target, safe_relative_path};
-use crate::archive::{
+use crate::ArchiveError;
+use crate::path::{resolve_symlink_target, safe_relative_path};
+use crate::{
     ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractReport, MAX_ENTRIES, MAX_TOTAL_BYTES,
     enforce_limits,
 };
-use crate::error::ArchiveError;
 
 pub fn list(path: &Path, format: ArchiveFormat) -> Result<ArchiveInfo, ArchiveError> {
     let reader = open_reader(path, format)?;

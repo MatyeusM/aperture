@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use aperture_core::ListingEntry;
 use aperture_core::listing::DirectoryScanner;
 use aperture_core::sort::sort_entries;
 use cxx_qt::{CxxQtType, Threading};
@@ -167,6 +168,7 @@ impl AppController {
         if let Some(listing) = &cached {
             self.as_mut().apply_batch(
                 listing.entries.clone(),
+                listing.names.clone(),
                 crate::app_model::BatchCounts {
                     hidden: listing.hidden_count,
                     total: listing.total_size,
@@ -210,7 +212,8 @@ impl AppController {
                 };
 
                 let started = Instant::now();
-                let mut pending = Vec::new();
+                let mut pending_entries: Vec<ListingEntry> = Vec::new();
+                let mut pending_names: Vec<u8> = Vec::new();
                 let mut flushed = false;
 
                 loop {
@@ -221,7 +224,12 @@ impl AppController {
                     let fingerprint = batch.fingerprint;
 
                     if !flushed {
-                        pending.extend(batch.entries);
+                        let base = pending_names.len() as u32;
+                        for mut entry in batch.entries {
+                            entry.name_start += base;
+                            pending_entries.push(entry);
+                        }
+                        pending_names.extend(batch.names);
                         // Buffer until the scan completes so typical local
                         // folders (e.g. /bin, a few thousand entries in
                         // ~10 ms) paint once, already sorted, instead of
@@ -230,15 +238,16 @@ impl AppController {
                         // still flush after 120 ms and stream from there;
                         // the entry cap is only a memory safety bound.
                         let ready = batch.done
-                            || pending.len() >= 100_000
+                            || pending_entries.len() >= 100_000
                             || started.elapsed() >= Duration::from_millis(120);
                         if !ready {
                             continue;
                         }
                         if batch.done {
-                            sort_entries(&mut pending, sort, ascending);
+                            sort_entries(&mut pending_entries, &pending_names, sort, ascending);
                         }
-                        let entries = std::mem::take(&mut pending);
+                        let entries = std::mem::take(&mut pending_entries);
+                        let names = std::mem::take(&mut pending_names);
                         let hidden = batch.hidden_count;
                         let total = batch.total_size;
                         let errors = batch.errors;
@@ -264,6 +273,7 @@ impl AppController {
                                 }
                                 object.as_mut().apply_batch(
                                     entries,
+                                    names,
                                     crate::app_model::BatchCounts {
                                         hidden,
                                         total,
@@ -290,6 +300,7 @@ impl AppController {
                         // final batch (and the closing sort) must apply
                         // even when the contents turn out identical.
                         let entries = batch.entries;
+                        let names = batch.names;
                         let hidden = batch.hidden_count;
                         let total = batch.total_size;
                         let errors = batch.errors;
@@ -303,6 +314,7 @@ impl AppController {
                                 }
                                 object.as_mut().apply_batch(
                                     entries,
+                                    names,
                                     crate::app_model::BatchCounts {
                                         hidden,
                                         total,

@@ -13,6 +13,7 @@ mod app_scan;
 mod app_state;
 mod archive_actions;
 mod archive_apply;
+mod archive_client;
 mod archive_model;
 mod archive_rows;
 mod devices_model;
@@ -26,6 +27,7 @@ mod tabs_model;
 mod tabs_state;
 mod theme_bridge;
 mod variant;
+mod workers;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 

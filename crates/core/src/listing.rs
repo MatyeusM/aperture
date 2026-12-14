@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use crate::entry::{FileEntry, format_modified, human_size};
+use crate::entry::{FileEntry, ListingEntry};
 use crate::error::FsError;
 use crate::sort::{SortKey, sort_entries};
 
@@ -68,10 +68,10 @@ impl ListingFingerprint {
     }
 }
 
-pub fn fingerprint_of(entries: &[FileEntry]) -> ListingFingerprint {
+pub fn fingerprint_of(entries: &[ListingEntry], arena: &[u8], parent: &Path) -> ListingFingerprint {
     let mut fingerprint = ListingFingerprint::default();
     for entry in entries {
-        fingerprint.add(entry);
+        fingerprint.add_hash(entry.rendered_hash(parent, arena));
     }
     fingerprint
 }
@@ -79,7 +79,9 @@ pub fn fingerprint_of(entries: &[FileEntry]) -> ListingFingerprint {
 /// One streamed chunk from [`DirectoryScanner`].
 #[derive(Debug, Clone, Default)]
 pub struct ListingBatch {
-    pub entries: Vec<FileEntry>,
+    pub entries: Vec<ListingEntry>,
+    /// Name arena for this batch: entry name ranges index into it.
+    pub names: Vec<u8>,
     /// Cumulative fingerprint over every entry yielded so far.
     pub fingerprint: ListingFingerprint,
     /// Cumulative hidden-entry count, including hidden entries that were
@@ -177,6 +179,7 @@ impl DirectoryScanner {
     pub fn next_batch(&mut self, limit: usize) -> ListingBatch {
         let limit = limit.max(1);
         let mut entries = Vec::new();
+        let mut names: Vec<u8> = Vec::new();
 
         // Bound total iterator work per call, not just returned entries:
         // a directory of a million hidden files must still stream (and
@@ -219,7 +222,7 @@ impl DirectoryScanner {
             if self.options.hide_desktop {
                 let hide = match &self.options.desktop_dir {
                     Some(desktop) => &entry.path == desktop,
-                    None => self.is_home && entry.name == "Desktop",
+                    None => self.is_home && &*entry.name() == "Desktop",
                 };
                 if hide {
                     continue;
@@ -230,11 +233,12 @@ impl DirectoryScanner {
                 self.total_size = self.total_size.saturating_add(entry.size);
             }
             self.fingerprint.add(&entry);
-            entries.push(entry);
+            entries.push(ListingEntry::from_file_entry(&entry, &mut names));
         }
 
         ListingBatch {
             entries,
+            names,
             fingerprint: self.fingerprint,
             hidden_count: self.hidden_count,
             total_size: self.total_size,
@@ -248,7 +252,9 @@ impl DirectoryScanner {
 #[derive(Debug, Clone, Default)]
 pub struct DirectoryListing {
     pub path: PathBuf,
-    pub entries: Vec<FileEntry>,
+    pub entries: Vec<ListingEntry>,
+    /// Name arena for `entries` (raw filename bytes, concatenated).
+    pub names: Vec<u8>,
     pub hidden_count: usize,
     pub total_size: u64,
     /// Rendered-content fingerprint; see [`ListingFingerprint`].
@@ -257,7 +263,25 @@ pub struct DirectoryListing {
 
 impl DirectoryListing {
     pub fn folder_count(&self) -> usize {
-        self.entries.iter().filter(|entry| entry.is_dir).count()
+        self.entries.iter().filter(|entry| entry.is_dir()).count()
+    }
+
+    pub fn name_at(&self, index: usize) -> std::borrow::Cow<'_, str> {
+        self.entries[index].name(&self.names)
+    }
+
+    pub fn path_at(&self, index: usize) -> PathBuf {
+        let entry = &self.entries[index];
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            self.path
+                .join(std::ffi::OsStr::from_bytes(entry.name_bytes(&self.names)))
+        }
+        #[cfg(not(unix))]
+        {
+            self.path.join(&*entry.name(&self.names))
+        }
     }
 
     pub fn file_count(&self) -> usize {
@@ -299,15 +323,8 @@ pub const MAX_RECENT_LISTING_BYTES: usize = 64 * 1024 * 1024;
 
 /// Approximate heap cost of a set of entries. Used to bound the cache
 /// before paying for a clone.
-pub fn estimated_entries_bytes(entries: &[FileEntry]) -> usize {
-    let fixed = std::mem::size_of_val(entries);
-    let strings: usize = entries
-        .iter()
-        .map(|entry| {
-            entry.name.capacity() + entry.path.as_os_str().len() + entry.extension.capacity()
-        })
-        .sum();
-    fixed.saturating_add(strings)
+pub fn estimated_entries_bytes(entries: &[ListingEntry], arena_len: usize) -> usize {
+    std::mem::size_of_val(entries).saturating_add(arena_len)
 }
 
 impl RecentListings {
@@ -320,7 +337,7 @@ impl RecentListings {
 
     fn listing_bytes(listing: &DirectoryListing) -> usize {
         // Approximate heap cost; only used for cache eviction.
-        estimated_entries_bytes(&listing.entries)
+        estimated_entries_bytes(&listing.entries, listing.names.len())
     }
 
     pub fn insert(&mut self, key: String, listing: DirectoryListing) {
@@ -410,35 +427,6 @@ pub fn item_count_bounded(
     count
 }
 
-/// Whether two listings would render identically. Used to avoid a
-/// model reset when a re-read finds nothing *visible* changed: a log
-/// file growing within the same displayed size ("1.7 KiB" → "1.7 KiB")
-/// or written within the same displayed minute must not churn the
-/// whole listing (counts resetting, folder counts blanking out).
-/// Reordering still counts as a change, since zip comparison then
-/// mismatches on path. `item_count` is deliberately not compared:
-/// fresh re-reads always have `None` while displayed entries carry
-/// counts from the background pass, so comparing would report every
-/// folder listing as changed forever; counts refresh on the next
-/// real reload.
-pub fn same_listing(a: &[FileEntry], b: &[FileEntry]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).all(|(left, right)| {
-        left.path == right.path
-            && left.name == right.name
-            && left.is_dir == right.is_dir
-            && human_size(left.size) == human_size(right.size)
-            && format_modified(left.modified) == format_modified(right.modified)
-            && left.kind == right.kind
-            && left.icon == right.icon
-            && left.description == right.description
-            && left.hidden == right.hidden
-            && left.is_symlink == right.is_symlink
-    })
-}
-
 /// Read and sort one directory in one call.
 ///
 /// This is a convenience wrapper around [`DirectoryScanner`] for tests and
@@ -446,30 +434,38 @@ pub fn same_listing(a: &[FileEntry], b: &[FileEntry]) -> bool {
 /// stay responsive on slow volumes.
 pub fn read_directory(path: &Path, options: &ListingOptions) -> Result<DirectoryListing, FsError> {
     let mut scanner = DirectoryScanner::open(path, options)?;
-    let (entries, hidden_count, total_size, fingerprint) = {
+    let (entries, names, hidden_count, total_size, fingerprint) = {
         let mut entries = Vec::new();
+        let mut names: Vec<u8> = Vec::new();
         loop {
             let ListingBatch {
                 entries: batch,
+                names: batch_names,
                 fingerprint,
                 hidden_count,
                 total_size,
                 done,
                 errors: _,
             } = scanner.next_batch(512);
-            entries.extend(batch);
+            let base = names.len() as u32;
+            for mut entry in batch {
+                entry.name_start += base;
+                entries.push(entry);
+            }
+            names.extend(batch_names);
             if done {
-                break (entries, hidden_count, total_size, fingerprint);
+                break (entries, names, hidden_count, total_size, fingerprint);
             }
         }
     };
 
     let mut entries = entries;
-    sort_entries(&mut entries, options.sort, options.ascending);
+    sort_entries(&mut entries, &names, options.sort, options.ascending);
 
     Ok(DirectoryListing {
         path: path.to_path_buf(),
         entries,
+        names,
         hidden_count,
         total_size,
         fingerprint,
@@ -494,8 +490,8 @@ mod tests {
         assert_eq!(listing.entries.len(), 3);
         assert_eq!(listing.folder_count(), 1);
         assert_eq!(listing.file_count(), 2);
-        assert_eq!(listing.entries[0].name, "folder");
-        assert_eq!(listing.entries[1].name, "a.txt");
+        assert_eq!(listing.name_at(0), "folder");
+        assert_eq!(listing.name_at(1), "a.txt");
     }
 
     #[test]
@@ -512,7 +508,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(listing.entries.len(), 1);
-        assert!(listing.entries[0].hidden);
+        assert!(listing.entries[0].hidden());
     }
 
     #[test]
@@ -522,11 +518,11 @@ mod tests {
         File::create(dir.path().join("b.txt")).unwrap();
         let first = read_directory(dir.path(), &ListingOptions::default()).unwrap();
         let second = read_directory(dir.path(), &ListingOptions::default()).unwrap();
-        assert!(same_listing(&first.entries, &second.entries));
+        assert_eq!(first.fingerprint, second.fingerprint);
 
         std::fs::write(dir.path().join("c.txt"), b"new").unwrap();
         let third = read_directory(dir.path(), &ListingOptions::default()).unwrap();
-        assert!(!same_listing(&first.entries, &third.entries));
+        assert_ne!(first.fingerprint, third.fingerprint);
     }
 
     #[test]
@@ -540,12 +536,12 @@ mod tests {
         // so a watcher-triggered re-read must not reset the listing.
         fs::write(&log, vec![0u8; 1710]).unwrap();
         let second = read_directory(dir.path(), &ListingOptions::default()).unwrap();
-        assert!(same_listing(&first.entries, &second.entries));
+        assert_eq!(first.fingerprint, second.fingerprint);
 
         // Crossing into "2.9 KiB" is visible and must reload.
         fs::write(&log, vec![0u8; 3000]).unwrap();
         let third = read_directory(dir.path(), &ListingOptions::default()).unwrap();
-        assert!(!same_listing(&second.entries, &third.entries));
+        assert_ne!(second.fingerprint, third.fingerprint);
     }
 
     #[test]
@@ -577,7 +573,12 @@ mod tests {
             let batch = scanner.next_batch(2);
             batch_count += 1;
             assert!(batch.entries.len() <= 2);
-            names.extend(batch.entries.into_iter().map(|entry| entry.name));
+            names.extend(
+                batch
+                    .entries
+                    .iter()
+                    .map(|entry| entry.name(&batch.names).into_owned()),
+            );
             if batch.done {
                 assert_eq!(batch.hidden_count, 1);
                 assert_eq!(batch.total_size, 25);

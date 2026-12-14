@@ -204,7 +204,7 @@ impl AppController {
         let generation = self.generation.clone();
         let token = generation.load(Ordering::SeqCst);
         let thread = self.qt_thread();
-        std::thread::spawn(move || {
+        crate::workers::quiet_reload_mailbox().submit(move || {
             let listing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 aperture_core::listing::read_directory(&path, &options)
             }))
@@ -234,6 +234,44 @@ impl AppController {
                     return;
                 }
                 object.as_mut().reload();
+            });
+        });
+    }
+
+    /// Resolve the hover-preview URL for `path`. Non-WebP images are
+    /// served directly; WebP conversion (whole-file decode + PNG cache
+    /// write) runs on a worker and lands in `preview_url` when done,
+    /// dropped if a newer path was requested meanwhile. On conversion
+    /// failure the original path is served, letting the QML Image
+    /// report-decide between preview and "no preview".
+    pub fn request_preview(mut self: Pin<&mut Self>, path: QString) {
+        let requested = path.to_string();
+        if self.preview_path.to_string() == requested && !self.preview_url.to_string().is_empty() {
+            return;
+        }
+        let path_buf = PathBuf::from(&requested);
+        let is_webp = path_buf
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("webp"));
+        self.as_mut().set_preview_path(QString::from(&requested));
+        if !is_webp {
+            self.as_mut()
+                .set_preview_url(QString::from(crate::shared::file_uri(&path_buf)));
+            return;
+        }
+        self.as_mut().set_preview_url(QString::default());
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let url = match aperture_core::image_convert::webp_preview(&path_buf) {
+                Ok(converted) => crate::shared::file_uri(&converted),
+                Err(_) => crate::shared::file_uri(&path_buf),
+            };
+            let _ = thread.queue(move |mut object| {
+                if object.preview_path.to_string() != requested {
+                    return; // superseded by a newer hover target
+                }
+                object.as_mut().set_preview_url(QString::from(&url));
             });
         });
     }
@@ -306,9 +344,9 @@ impl AppController {
             .filter(|(_, index)| {
                 self.entries
                     .get(**index)
-                    .is_some_and(|entry| entry.is_dir && entry.item_count.is_none())
+                    .is_some_and(|entry| entry.is_dir() && entry.item_count().is_none())
             })
-            .map(|(row, index)| (self.entries[*index].path.clone(), row))
+            .map(|(row, index)| (self.entry_path(&self.entries[*index]), row))
             .collect();
         if folders.is_empty() {
             return;
@@ -322,7 +360,7 @@ impl AppController {
         self.latest_count.store(count_token, Ordering::SeqCst);
         let thread = self.qt_thread();
 
-        std::thread::spawn(move || {
+        crate::workers::recount_mailbox().submit(move || {
             let stop = || {
                 generation.load(Ordering::SeqCst) != token
                     || count_generation.load(Ordering::SeqCst) != count_token
@@ -406,14 +444,18 @@ impl AppController {
             self.as_mut().request_open_archive(path);
         } else {
             let target = PathBuf::from(text);
+            let lock_key = target.clone();
             if is_executable {
-                self.as_mut().spawn_open_op(move || {
-                    aperture_core::ops::launch_executable_pid(&target).map(Some)
-                });
+                self.as_mut().spawn_open_op(
+                    move || aperture_core::ops::launch_executable_pid(&target).map(Some),
+                    lock_key,
+                );
                 return;
             }
-            self.as_mut()
-                .spawn_open_op(move || aperture_core::ops::open_external(&target).map(|()| None));
+            self.as_mut().spawn_open_op(
+                move || aperture_core::ops::open_external(&target).map(|()| None),
+                lock_key,
+            );
         }
     }
 
@@ -525,30 +567,33 @@ impl AppController {
             return QString::default();
         };
         let value = match field.to_string().as_str() {
-            "name" => entry.name.clone(),
-            "path" => entry.path.to_string_lossy().into_owned(),
-            "isDir" => entry.is_dir.to_string(),
+            "name" => entry.name(&self.names).into_owned(),
+            "path" => self.entry_path(entry).to_string_lossy().into_owned(),
+            "isDir" => entry.is_dir().to_string(),
             "isArchive" => (entry.kind == aperture_core::entry::FileKind::Archive).to_string(),
             "isImage" => (entry.kind == aperture_core::entry::FileKind::Image).to_string(),
             "isDesktop" => (entry.kind == aperture_core::entry::FileKind::Desktop).to_string(),
             "isExecutable" => {
                 (entry.kind == aperture_core::entry::FileKind::Executable).to_string()
             }
-            "selected" => self.selection_paths.contains(&entry.path).to_string(),
+            "selected" => self
+                .selection_paths
+                .contains(&self.entry_path(entry))
+                .to_string(),
             "sizeLabel" => {
-                if entry.is_dir {
+                if entry.is_dir() {
                     String::new()
                 } else {
                     aperture_core::entry::human_size(entry.size)
                 }
             }
-            "modified" => aperture_core::entry::format_modified(entry.modified),
-            "kindLabel" => entry.description.to_string(),
+            "modified" => aperture_core::entry::format_modified(entry.modified()),
+            "kindLabel" => entry.description().to_string(),
             "itemCount" => entry
-                .item_count
+                .item_count()
                 .map(|count| format!("{count} items"))
                 .unwrap_or_default(),
-            "iconName" => entry.icon.to_string(),
+            "iconName" => entry.icon().to_string(),
             _ => String::new(),
         };
         QString::from(&value)
@@ -556,12 +601,12 @@ impl AppController {
 
     pub fn row_path(&self, row: i32) -> QString {
         self.entry_at(row)
-            .map(|entry| QString::from(entry.path.to_string_lossy().as_ref()))
+            .map(|entry| QString::from(self.entry_path(entry).to_string_lossy().as_ref()))
             .unwrap_or_default()
     }
 
     pub fn row_is_dir(&self, row: i32) -> bool {
-        self.entry_at(row).is_some_and(|entry| entry.is_dir)
+        self.entry_at(row).is_some_and(|entry| entry.is_dir())
     }
 
     pub fn row_is_image(&self, row: i32) -> bool {
@@ -585,15 +630,15 @@ impl AppController {
     }
 
     pub fn open_row(mut self: Pin<&mut Self>, row: i32) {
-        let Some(entry) = self.entry_at(row).cloned() else {
+        let Some(entry) = self.entry_at(row).copied() else {
             return;
         };
-        let path = QString::from(entry.path.to_string_lossy().as_ref());
+        let path = QString::from(self.entry_path(&entry).to_string_lossy().as_ref());
         let is_image = entry.kind == aperture_core::entry::FileKind::Image;
         let is_archive = entry.kind == aperture_core::entry::FileKind::Archive;
         let is_executable = entry.kind == aperture_core::entry::FileKind::Executable;
         self.as_mut()
-            .open_path(path, entry.is_dir, is_image, is_archive, is_executable);
+            .open_path(path, entry.is_dir(), is_image, is_archive, is_executable);
     }
 
     pub fn sort_by(mut self: Pin<&mut Self>, key: i32) {
@@ -619,10 +664,12 @@ fn apply_count(
             return;
         };
         let index = *index;
-        if rust.entries[index].path != path || rust.entries[index].item_count == Some(count) {
+        if rust.entry_path(&rust.entries[index]) != path
+            || rust.entries[index].item_count() == Some(count)
+        {
             return;
         }
-        rust.entries[index].item_count = Some(count);
+        rust.entries[index].set_item_count(Some(count));
     }
     let revision = object.data_revision.wrapping_add(1);
     object.as_mut().set_data_revision(revision);

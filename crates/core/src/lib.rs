@@ -4,7 +4,7 @@
 //! filesystem, archive, image, system-detection, and settings logic that can be
 //! tested without a display server.
 
-pub mod archive;
+pub use aperture_archive as archive;
 pub mod desktop;
 pub mod devices;
 pub mod entry;
@@ -22,7 +22,7 @@ pub mod watch;
 
 pub use desktop::DesktopEntry;
 pub use devices::Device;
-pub use entry::{FileEntry, FileKind};
+pub use entry::{FileEntry, FileKind, ListingEntry};
 pub use error::{ArchiveError, FsError};
 pub use listing::{
     DirectoryListing, DirectoryScanner, ListingBatch, ListingFingerprint, ListingOptions,

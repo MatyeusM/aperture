@@ -74,6 +74,8 @@ pub mod qobject {
         #[qproperty(QString, properties_text)]
         #[qproperty(bool, properties_visible)]
         #[qproperty(QString, filter_text)]
+        #[qproperty(QString, preview_path)]
+        #[qproperty(QString, preview_url)]
         type AppController = super::AppControllerRust;
 
         #[qinvokable]
@@ -101,6 +103,11 @@ pub mod qobject {
         /// Re-read quietly from the watcher; only reload if contents changed.
         #[qinvokable]
         fn quiet_reload(self: Pin<&mut Self>);
+
+        /// Resolve a hover-preview URL for an image path (WebP is
+        /// converted on a worker; results land in `preview_url`).
+        #[qinvokable]
+        fn request_preview(self: Pin<&mut Self>, path: QString);
 
         /// Count folder children on a worker with a bounded fast pass.
         #[qinvokable]

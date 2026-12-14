@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use crate::error::ArchiveError;
+use crate::ArchiveError;
 
 /// Validate an archive entry name and turn it into a relative filesystem path.
 ///
