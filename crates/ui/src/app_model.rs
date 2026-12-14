@@ -3,13 +3,15 @@
 use core::pin::Pin;
 use std::sync::atomic::Ordering;
 
+use std::path::PathBuf;
+
 use aperture_core::entry::{FileEntry, FileKind, format_modified, human_size};
-use aperture_core::sort::{SortKey, sort_entries};
+use aperture_core::listing::ListingFingerprint;
+use aperture_core::sort::{SortKey, entry_ordering, sort_entries};
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
 
-use crate::app::qobject::AppController;
-use crate::shared::file_uri;
+use crate::app::qobject::{AppController, QVector_i32};
 use crate::variant;
 
 const ROLE_NAME: i32 = 0x0100;
@@ -22,7 +24,6 @@ const ROLE_MODIFIED: i32 = 0x0106;
 const ROLE_KIND: i32 = 0x0107;
 const ROLE_KIND_LABEL: i32 = 0x0108;
 const ROLE_ICON_NAME: i32 = 0x0109;
-const ROLE_CUSTOM_ICON: i32 = 0x010A;
 const ROLE_DESCRIPTION: i32 = 0x010B;
 const ROLE_HIDDEN: i32 = 0x010C;
 const ROLE_IS_IMAGE: i32 = 0x010D;
@@ -37,6 +38,11 @@ pub(crate) struct BatchCounts {
     pub hidden: usize,
     pub total: u64,
     pub errors: usize,
+    pub fingerprint: ListingFingerprint,
+    /// The entries already arrive in final sorted order (worker-sorted
+    /// first flush, or a cached snapshot stored sorted), so the closing
+    /// sort on this thread can be skipped.
+    pub presorted: bool,
 }
 
 impl AppController {
@@ -52,6 +58,8 @@ impl AppController {
             hidden,
             total,
             errors,
+            fingerprint,
+            presorted,
         } = counts;
         let generation = self.generation.load(Ordering::SeqCst);
 
@@ -91,17 +99,29 @@ impl AppController {
                 let mut rust = self.as_mut().rust_mut();
                 rust.entries.extend(entries);
                 rust.hidden_count = hidden as i32;
-                sort_entries(&mut rust.entries, sort, ascending);
+                rust.listing_fingerprint = fingerprint;
+                rust.listing_total_size = total;
+                if !presorted {
+                    sort_entries(&mut rust.entries, sort, ascending);
+                }
                 rust.rebuild_visible();
-                let key = aperture_core::listing::listing_key(&rust.current, &rust.options);
-                let listing = aperture_core::listing::DirectoryListing {
-                    path: rust.current.clone(),
-                    entries: rust.entries.clone(),
-                    hidden_count: hidden,
-                    total_size: total,
-                };
-                if let Ok(mut cache) = aperture_core::listing::recent_listings().lock() {
-                    cache.insert(key, listing);
+                // Estimate before cloning: a listing over the cache byte
+                // budget would be rejected on insert, so don't pay for
+                // the clone (on this thread) in the first place.
+                if aperture_core::listing::estimated_entries_bytes(&rust.entries)
+                    <= aperture_core::listing::MAX_RECENT_LISTING_BYTES
+                {
+                    let key = aperture_core::listing::listing_key(&rust.current, &rust.options);
+                    let listing = aperture_core::listing::DirectoryListing {
+                        path: rust.current.clone(),
+                        entries: rust.entries.clone(),
+                        hidden_count: hidden,
+                        total_size: total,
+                        fingerprint,
+                    };
+                    if let Ok(mut cache) = aperture_core::listing::recent_listings().lock() {
+                        cache.insert(key, listing);
+                    }
                 }
             }
             unsafe {
@@ -162,7 +182,337 @@ impl AppController {
         self.as_mut().set_data_revision(revision);
 
         if done {
-            self.recount_folders();
+            self.as_mut().recount_folders();
+            // Watcher events arrived while this listing was streaming (or
+            // a launch was in flight): run one catch-up pass now.
+            if self.watcher_deferred {
+                self.as_mut().rust_mut().watcher_deferred = false;
+                self.as_mut().quiet_reload();
+            }
+        }
+    }
+}
+
+/// One watched name's final state, resolved on a worker: the entry as a
+/// fresh scan would produce it, or `None` when the name no longer exists
+/// (or is filtered out by the listing options, see `count_as_hidden`).
+pub(crate) struct WatchChange {
+    pub path: PathBuf,
+    pub entry: Option<FileEntry>,
+    pub count_as_hidden: bool,
+}
+
+fn emit_row_changed(object: &mut Pin<&mut AppController>, row: usize) {
+    let mut roles = QVector_i32::default();
+    for role in [
+        ROLE_NAME,
+        ROLE_PATH,
+        ROLE_IS_DIR,
+        ROLE_IS_SYMLINK,
+        ROLE_SIZE,
+        ROLE_SIZE_LABEL,
+        ROLE_MODIFIED,
+        ROLE_KIND,
+        ROLE_KIND_LABEL,
+        ROLE_ICON_NAME,
+        ROLE_DESCRIPTION,
+        ROLE_HIDDEN,
+        ROLE_IS_IMAGE,
+        ROLE_IS_ARCHIVE,
+        ROLE_EXTENSION,
+        ROLE_IS_DESKTOP,
+        ROLE_ITEM_COUNT,
+    ] {
+        roles.append(role);
+    }
+    let index = unsafe {
+        object
+            .as_ref()
+            .model_index(row as i32, 0, &QModelIndex::default())
+    };
+    unsafe {
+        object.as_mut().data_changed(&index, &index, &roles);
+    }
+}
+
+impl AppController {
+    /// Apply watcher-resolved name changes to the live model with
+    /// structural signals (insert/remove at the sorted position,
+    /// dataChanged in place), keeping the listing fingerprint and total
+    /// size in step so later full comparisons stay valid.
+    pub(crate) fn apply_watch_changes(mut self: Pin<&mut Self>, changes: Vec<WatchChange>) {
+        use std::cmp::Ordering;
+
+        let sort = self.options.sort;
+        let ascending = self.options.ascending;
+        let needle = self.filter.to_lowercase();
+        let passes =
+            |entry: &FileEntry| needle.is_empty() || entry.name.to_lowercase().contains(&needle);
+        let mut changed_any = false;
+        let mut inserted_dir = false;
+        let mut hidden_delta: i32 = 0;
+
+        for change in changes {
+            let path = change.path;
+            // (storage position, rendered hash, is_dir, size, item_count,
+            // visible row) of the stored entry for this path, if any.
+            let existing = {
+                let pinned = self.as_ref();
+                let rust = pinned.rust();
+                rust.entries
+                    .iter()
+                    .position(|entry| entry.path == path)
+                    .map(|pos| {
+                        let old = &rust.entries[pos];
+                        (
+                            pos,
+                            old.rendered_hash(),
+                            old.is_dir,
+                            old.size,
+                            old.item_count,
+                            rust.visible.iter().position(|&index| index == pos),
+                        )
+                    })
+            };
+
+            match (existing, change.entry) {
+                (None, None) => {
+                    if change.count_as_hidden {
+                        hidden_delta += 1;
+                    }
+                }
+                (Some((pos, old_hash, old_is_dir, old_size, _, old_row)), None) => {
+                    if let Some(row) = old_row {
+                        unsafe {
+                            self.as_mut().begin_remove_rows(
+                                &QModelIndex::default(),
+                                row as i32,
+                                row as i32,
+                            );
+                        }
+                    }
+                    {
+                        let mut rust = self.as_mut().rust_mut();
+                        rust.entries.remove(pos);
+                        rust.listing_fingerprint.remove_hash(old_hash);
+                        if !old_is_dir {
+                            rust.listing_total_size =
+                                rust.listing_total_size.saturating_sub(old_size);
+                        }
+                        if let Some(row) = old_row {
+                            rust.visible.remove(row);
+                        }
+                        for index in rust.visible.iter_mut() {
+                            if *index > pos {
+                                *index -= 1;
+                            }
+                        }
+                        rust.selection_paths.remove(&path);
+                    }
+                    if old_row.is_some() {
+                        unsafe {
+                            self.as_mut().end_remove_rows();
+                        }
+                    }
+                    changed_any = true;
+                }
+                (None, Some(new_entry)) => {
+                    let new_hash = new_entry.rendered_hash();
+                    let new_is_dir = new_entry.is_dir;
+                    let new_size = new_entry.size;
+                    let insert_pos = {
+                        let pinned = self.as_ref();
+                        let rust = pinned.rust();
+                        rust.entries
+                            .iter()
+                            .take_while(|entry| {
+                                entry_ordering(entry, &new_entry, sort, ascending)
+                                    != Ordering::Greater
+                            })
+                            .count()
+                    };
+                    let new_passes = passes(&new_entry);
+                    let new_row = if new_passes {
+                        let pinned = self.as_ref();
+                        let rust = pinned.rust();
+                        rust.visible.partition_point(|&index| index < insert_pos)
+                    } else {
+                        0
+                    };
+                    if new_passes {
+                        unsafe {
+                            self.as_mut().begin_insert_rows(
+                                &QModelIndex::default(),
+                                new_row as i32,
+                                new_row as i32,
+                            );
+                        }
+                    }
+                    {
+                        let mut rust = self.as_mut().rust_mut();
+                        if new_passes {
+                            for index in rust.visible[new_row..].iter_mut() {
+                                *index += 1;
+                            }
+                            rust.visible.insert(new_row, insert_pos);
+                        }
+                        rust.entries.insert(insert_pos, new_entry);
+                        rust.listing_fingerprint.add_hash(new_hash);
+                        if !new_is_dir {
+                            rust.listing_total_size =
+                                rust.listing_total_size.saturating_add(new_size);
+                        }
+                    }
+                    if new_passes {
+                        unsafe {
+                            self.as_mut().end_insert_rows();
+                        }
+                    }
+                    inserted_dir |= new_is_dir;
+                    changed_any = true;
+                }
+                (
+                    Some((pos, old_hash, old_is_dir, old_size, old_count, old_row)),
+                    Some(new_entry),
+                ) => {
+                    let new_hash = new_entry.rendered_hash();
+                    if new_hash == old_hash {
+                        continue; // rendered identical (log appends etc.)
+                    }
+                    let new_is_dir = new_entry.is_dir;
+                    let new_size = new_entry.size;
+                    // Position among the remaining entries, if the old
+                    // one were removed.
+                    let target = {
+                        let pinned = self.as_ref();
+                        let rust = pinned.rust();
+                        rust.entries
+                            .iter()
+                            .enumerate()
+                            .filter(|(index, _)| *index != pos)
+                            .take_while(|(_, entry)| {
+                                entry_ordering(entry, &new_entry, sort, ascending)
+                                    != Ordering::Greater
+                            })
+                            .count()
+                    };
+                    if target == pos {
+                        // Same sorted position: replace in place.
+                        let mut new_entry = new_entry;
+                        new_entry.item_count = old_count;
+                        {
+                            let mut rust = self.as_mut().rust_mut();
+                            rust.listing_fingerprint.remove_hash(old_hash);
+                            rust.listing_fingerprint.add_hash(new_hash);
+                            if !old_is_dir {
+                                rust.listing_total_size =
+                                    rust.listing_total_size.saturating_sub(old_size);
+                            }
+                            if !new_is_dir {
+                                rust.listing_total_size =
+                                    rust.listing_total_size.saturating_add(new_size);
+                            }
+                            rust.entries[pos] = new_entry;
+                        }
+                        if let Some(row) = old_row {
+                            emit_row_changed(&mut self, row);
+                        }
+                    } else {
+                        // Move: remove, then insert at the target slot.
+                        if let Some(row) = old_row {
+                            unsafe {
+                                self.as_mut().begin_remove_rows(
+                                    &QModelIndex::default(),
+                                    row as i32,
+                                    row as i32,
+                                );
+                            }
+                        }
+                        {
+                            let mut rust = self.as_mut().rust_mut();
+                            rust.entries.remove(pos);
+                            rust.listing_fingerprint.remove_hash(old_hash);
+                            if !old_is_dir {
+                                rust.listing_total_size =
+                                    rust.listing_total_size.saturating_sub(old_size);
+                            }
+                            if let Some(row) = old_row {
+                                rust.visible.remove(row);
+                            }
+                            for index in rust.visible.iter_mut() {
+                                if *index > pos {
+                                    *index -= 1;
+                                }
+                            }
+                        }
+                        if old_row.is_some() {
+                            unsafe {
+                                self.as_mut().end_remove_rows();
+                            }
+                        }
+
+                        let mut new_entry = new_entry;
+                        new_entry.item_count = old_count;
+                        let new_passes = passes(&new_entry);
+                        let new_row = if new_passes {
+                            let pinned = self.as_ref();
+                            let rust = pinned.rust();
+                            rust.visible.partition_point(|&index| index < target)
+                        } else {
+                            0
+                        };
+                        if new_passes {
+                            unsafe {
+                                self.as_mut().begin_insert_rows(
+                                    &QModelIndex::default(),
+                                    new_row as i32,
+                                    new_row as i32,
+                                );
+                            }
+                        }
+                        {
+                            let mut rust = self.as_mut().rust_mut();
+                            if new_passes {
+                                for index in rust.visible[new_row..].iter_mut() {
+                                    *index += 1;
+                                }
+                                rust.visible.insert(new_row, target);
+                            }
+                            rust.entries.insert(target, new_entry);
+                            rust.listing_fingerprint.add_hash(new_hash);
+                            if !new_is_dir {
+                                rust.listing_total_size =
+                                    rust.listing_total_size.saturating_add(new_size);
+                            }
+                        }
+                        if new_passes {
+                            unsafe {
+                                self.as_mut().end_insert_rows();
+                            }
+                        }
+                    }
+                    changed_any = true;
+                }
+            }
+        }
+
+        if hidden_delta > 0 {
+            self.as_mut().rust_mut().hidden_count += hidden_delta;
+        }
+        if changed_any || hidden_delta > 0 {
+            let count = self.visible.len() as i32;
+            let hidden_count = self.hidden_count;
+            let summary = self.summary_text();
+            self.as_mut().set_visible_count(count);
+            if hidden_delta > 0 {
+                self.as_mut().set_hidden_count(hidden_count);
+            }
+            self.as_mut().set_summary(QString::from(&summary));
+            let revision = self.data_revision.wrapping_add(1);
+            self.as_mut().set_data_revision(revision);
+            if inserted_dir {
+                self.as_mut().recount_folders();
+            }
         }
     }
 }
@@ -189,13 +539,6 @@ impl AppController {
             ROLE_KIND => variant::text(entry.kind.label()),
             ROLE_KIND_LABEL => variant::text(entry.description),
             ROLE_ICON_NAME => variant::text(entry.icon),
-            ROLE_CUSTOM_ICON => {
-                if let Some(path) = &entry.custom_icon {
-                    variant::text(&file_uri(path))
-                } else {
-                    variant::text("")
-                }
-            }
             ROLE_DESCRIPTION => variant::text(entry.description),
             ROLE_HIDDEN => variant::flag(entry.hidden),
             ROLE_IS_IMAGE => variant::flag(entry.kind == FileKind::Image),
@@ -223,7 +566,6 @@ impl AppController {
             (ROLE_KIND, "kind"),
             (ROLE_KIND_LABEL, "kindLabel"),
             (ROLE_ICON_NAME, "iconName"),
-            (ROLE_CUSTOM_ICON, "customIcon"),
             (ROLE_DESCRIPTION, "description"),
             (ROLE_HIDDEN, "hidden"),
             (ROLE_IS_IMAGE, "isImage"),

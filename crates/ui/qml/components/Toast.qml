@@ -60,15 +60,16 @@ ChamferRect {
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
         }
+    }
 
-        IconButton {
-            iconName: "close"
-            label: qsTr("Dismiss notification")
-            iconPx: 14
-            onClicked: {
-                root.clear();
-                timer.stop();
-            }
+    // Clicking anywhere on the toast dismisses it immediately (no
+    // separate close button to crowd the text).
+    MouseArea {
+        anchors.fill: parent
+        cursorShape: Qt.PointingHandCursor
+        onClicked: {
+            root.clear();
+            timer.stop();
         }
     }
 

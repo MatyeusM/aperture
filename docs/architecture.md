@@ -91,9 +91,9 @@ thread, including `QFileSystemModel` defaults that stat paths eagerly.
 - `FileListModel` is instantiated by the browser. It appends streamed
   `DirectoryScanner` batches, then owns the full listing and a filtered/sorted
   view. Roles are intentionally presentation-ready (`name`, `sizeLabel`,
-  `modifiedLabel`, `icon`, `customIcon`, `description`) so QML does not parse
-  paths or format bytes. `customIcon` is only set for a `.desktop` file whose
-  `Icon=` value resolves through the system icon theme.
+  `modifiedLabel`, `icon`, `description`) so QML does not parse paths or
+  format bytes. Icons always come from the curated MDI set, `.desktop`
+  files included.
 - `ArchiveModel` mirrors the file model but for archive entries, with
   `needsPassword`, `format`, and an async `extractTo`.
 

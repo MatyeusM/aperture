@@ -103,10 +103,10 @@ QML  ──►  cxx-qt bridge (crates/ui/src)  ──►  aperture-core
     `assets/icons/mdi-all/`, then emits only the names found in Rust/QML source
     into `assets/icons/mdi/` for the build to embed. Both directories are
     ignored; run the script after cloning and commit only generator changes.
-14. **No Linux icon theme, with one exception.** Files, folders, places, devices,
-    and UI use the curated MDI set. Only a `.desktop` file may show the icon its
-    `Icon=` value names; resolve it in `desktop.rs`, never by asking Qt for a
-    generic theme icon.
+14. **No Linux icon theme, no exceptions.** Files, folders, places, devices,
+    and UI — `.desktop` files included — use the curated MDI set. A `.desktop`
+    file's `Icon=` value is for launching only, never for display; never ask
+    Qt or the system icon theme for a generic theme icon.
 
 ## Adding a feature
 
@@ -143,8 +143,8 @@ QML  ──►  cxx-qt bridge (crates/ui/src)  ──►  aperture-core
   `MouseArea` for focus and accessibility.
 - Use `qsTr()` for user-facing strings.
 - Use `AppIcon { name: "..." }`; only curated MDI names exist. Add a name to
-  `scripts/fetch-assets.py`, rerun it, and commit the SVG. The sole exception is
-  a `.desktop` file's resolved `customIcon`, which may be a file URL.
+  `scripts/fetch-assets.py`, rerun it, and commit the SVG. Never pass a file
+  URL as an icon source.
 - Keep bindings declarative. Use functions for user actions, not for state that
   can be a binding.
 - Animations are 120–180 ms and must be disabled when `Theme.animations` is

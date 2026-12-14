@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use aperture_core::entry::{FileEntry, human_size};
-use aperture_core::listing::ListingOptions;
+use aperture_core::listing::{ListingFingerprint, ListingOptions};
 use aperture_core::settings::{ThemeMode, ViewMode};
 use cxx_qt_lib::QString;
 
@@ -23,6 +23,11 @@ pub struct AppControllerRust {
     /// Generation for which the previous directory's rows were removed.
     pub(crate) cleared_generation: u64,
     pub(crate) cache_applied: bool,
+    /// Rendered-content fingerprint and total size of the last completed
+    /// listing. Watcher reloads compare a fresh read's fingerprint
+    /// against these instead of cloning the live entries to diff them.
+    pub(crate) listing_fingerprint: ListingFingerprint,
+    pub(crate) listing_total_size: u64,
 
     pub(crate) path: QString,
     pub(crate) display_path: QString,
@@ -110,6 +115,8 @@ impl Default for AppControllerRust {
             latest_count: Arc::new(AtomicU64::new(0)),
             cleared_generation: 0,
             cache_applied: false,
+            listing_fingerprint: ListingFingerprint::default(),
+            listing_total_size: 0,
             path: QString::from(current.to_string_lossy().as_ref()),
             display_path: QString::from(display_path(&current, &system.home_dir)),
             home_path: QString::from(system.home_dir.to_string_lossy().as_ref()),

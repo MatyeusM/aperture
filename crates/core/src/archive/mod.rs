@@ -66,8 +66,15 @@ pub enum ArchiveFormat {
 
 impl ArchiveFormat {
     /// Detect by file name. Longest suffixes win: `.tar.gz` before `.gz`.
+    /// Compares raw bytes case-insensitively: classification runs per
+    /// directory entry, so no lowercased copy of the name is allocated.
     pub fn from_path(path: &Path) -> Option<Self> {
-        let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+        let name = path.file_name()?.to_string_lossy();
+        let bytes = name.as_bytes();
+        let ends_with = |suffix: &str| {
+            bytes.len() >= suffix.len()
+                && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+        };
 
         for (suffix, format) in [
             (".tar.gz", Self::TarGz),
@@ -80,17 +87,22 @@ impl ArchiveFormat {
             (".tbz", Self::TarBz2),
             (".tzst", Self::TarZst),
         ] {
-            if name.ends_with(suffix) {
+            if ends_with(suffix) {
                 return Some(format);
             }
         }
 
-        match name.rsplit_once('.')?.1 {
-            "zip" => Some(Self::Zip),
-            "tar" => Some(Self::Tar),
-            "7z" => Some(Self::SevenZ),
-            "rar" => Some(Self::Rar),
-            _ => None,
+        let extension = &bytes[bytes.iter().rposition(|byte| *byte == b'.')? + 1..];
+        if extension.eq_ignore_ascii_case(b"zip") {
+            Some(Self::Zip)
+        } else if extension.eq_ignore_ascii_case(b"tar") {
+            Some(Self::Tar)
+        } else if extension.eq_ignore_ascii_case(b"7z") {
+            Some(Self::SevenZ)
+        } else if extension.eq_ignore_ascii_case(b"rar") {
+            Some(Self::Rar)
+        } else {
+            None
         }
     }
 
@@ -187,10 +199,23 @@ impl ArchiveInfo {
             .filter(|entry| !(entry.safe && entry.path == "/"))
             .collect();
 
-        entries.sort_by(|a, b| {
-            natord::compare(&a.path.to_lowercase(), &b.path.to_lowercase())
-                .then_with(|| a.path.cmp(&b.path))
+        // Lowercase keys are computed once per entry, not twice per
+        // comparison; indices are sorted so entries are not moved around.
+        let lower: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.path.to_lowercase())
+            .collect();
+        let mut order: Vec<usize> = (0..entries.len()).collect();
+        order.sort_by(|&a, &b| {
+            natord::compare(&lower[a], &lower[b])
+                .then_with(|| entries[a].path.cmp(&entries[b].path))
         });
+        let mut taken: Vec<Option<ArchiveEntry>> = entries.drain(..).map(Some).collect();
+        entries.extend(
+            order
+                .iter()
+                .map(|&index| taken[index].take().expect("permutation")),
+        );
 
         let total_size = entries
             .iter()
@@ -753,16 +778,19 @@ pub(crate) fn password_or_empty(password: Option<&str>) -> sevenz_rust2::Passwor
 /// DOS timestamps have no timezone. Treating them as UTC is predictable and
 /// avoids DST ambiguity when the same archive is read in different sessions.
 pub(crate) fn zip_time_to_system_time(time: ::zip::DateTime) -> Option<SystemTime> {
-    use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
-
-    let date = NaiveDate::from_ymd_opt(time.year().into(), time.month().into(), time.day().into())?;
-    let clock = NaiveTime::from_hms_opt(
+    let secs = crate::entry::epoch_seconds_from_civil(
+        time.year().into(),
+        time.month().into(),
+        time.day().into(),
         time.hour().into(),
         time.minute().into(),
         time.second().into(),
     )?;
-    let naive = date.and_time(clock);
-    Some(Utc.from_utc_datetime(&naive).into())
+    if secs >= 0 {
+        SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs as u64, 0))
+    } else {
+        SystemTime::UNIX_EPOCH.checked_sub(Duration::new(secs.unsigned_abs(), 0))
+    }
 }
 
 /// Convert a Windows FILETIME (100 ns since 1601) without panicking.

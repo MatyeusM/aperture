@@ -101,7 +101,7 @@ impl AppController {
                 }
                 let callback_thread = thread.clone();
                 let callback_path = path.clone();
-                let started = FileWatcher::start(path.clone(), move || {
+                let started = FileWatcher::start(path.clone(), move |_batch| {
                     let seen_version = crate::runtime::settings_version();
                     // Malformed or missing files are ignored entirely:
                     // falling back to defaults here would install them as
@@ -197,7 +197,10 @@ impl AppController {
         }
         let path = self.current.clone();
         let options = self.options.clone();
-        let previous = self.entries.clone();
+        // Compare fingerprints captured from the completed listing: no
+        // clone of the live entries on the Qt thread just to diff them.
+        let previous_fingerprint = self.listing_fingerprint;
+        let previous_total = self.listing_total_size;
         let generation = self.generation.clone();
         let token = generation.load(Ordering::SeqCst);
         let thread = self.qt_thread();
@@ -212,13 +215,12 @@ impl AppController {
             });
             let changed = match listing {
                 Ok(listing) => {
-                    // `same_listing` compares rendered per-entry values;
-                    // the status-bar total is rendered from the sum, so
+                    // The fingerprint covers rendered per-entry values.
+                    // The status-bar total is rendered from the sum, so
                     // compare its displayed form too (many small growths
                     // can cross a boundary without any single entry's
                     // displayed size changing).
-                    let previous_total: u64 = previous.iter().map(|entry| entry.size).sum();
-                    !aperture_core::listing::same_listing(&previous, &listing.entries)
+                    listing.fingerprint != previous_fingerprint
                         || aperture_core::entry::human_size(previous_total)
                             != aperture_core::entry::human_size(listing.total_size)
                 }
@@ -232,6 +234,66 @@ impl AppController {
                     return;
                 }
                 object.as_mut().reload();
+            });
+        });
+    }
+
+    /// Incremental watcher path: resolve each changed name on a worker
+    /// (stat only those entries) and apply the diffs to the model.
+    /// Falls back to the fingerprint-compared full reload for overflows,
+    /// large bursts, and while a scan is still streaming (the completed
+    /// listing applies one catch-up pass via `watcher_deferred`).
+    pub fn apply_watch_batch(mut self: Pin<&mut Self>, batch: aperture_core::watch::WatchBatch) {
+        if self.opening {
+            self.as_mut().rust_mut().watcher_deferred = true;
+            return;
+        }
+        const MAX_INCREMENTAL: usize = 32;
+        if batch.overflow || batch.names.len() > MAX_INCREMENTAL {
+            self.quiet_reload();
+            return;
+        }
+        if self.loading {
+            self.as_mut().rust_mut().watcher_deferred = true;
+            return;
+        }
+
+        let current = self.current.clone();
+        let options = self.options.clone();
+        let home = runtime::system().home_dir.clone();
+        let generation = self.generation.clone();
+        let token = generation.load(Ordering::SeqCst);
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let is_home = home == current;
+            let mut changes: Vec<crate::app_model::WatchChange> =
+                Vec::with_capacity(batch.names.len());
+            for name in &batch.names {
+                let path = current.join(name);
+                let lossy = name.to_string_lossy();
+                let count_as_hidden = lossy.starts_with('.') && !options.show_hidden;
+                let filtered_out = count_as_hidden
+                    || (options.hide_desktop
+                        && match &options.desktop_dir {
+                            Some(desktop) => &path == desktop,
+                            None => is_home && lossy == "Desktop",
+                        });
+                let entry = if filtered_out {
+                    None
+                } else {
+                    aperture_core::entry::FileEntry::from_child(&current, name)
+                };
+                changes.push(crate::app_model::WatchChange {
+                    path,
+                    entry,
+                    count_as_hidden,
+                });
+            }
+            let _ = thread.queue(move |mut object| {
+                if generation.load(Ordering::SeqCst) != token {
+                    return;
+                }
+                object.as_mut().apply_watch_changes(changes);
             });
         });
     }
@@ -487,11 +549,6 @@ impl AppController {
                 .map(|count| format!("{count} items"))
                 .unwrap_or_default(),
             "iconName" => entry.icon.to_string(),
-            "customIcon" => entry
-                .custom_icon
-                .as_ref()
-                .map(|path| crate::shared::file_uri(path))
-                .unwrap_or_default(),
             _ => String::new(),
         };
         QString::from(&value)

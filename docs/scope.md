@@ -41,11 +41,9 @@ selection, sorting, filtering, hidden-file handling, and drag and drop.
 **Icons**
 
 Aperture ships a curated MDI set and never consults the Linux icon theme for
-files, folders, or UI. The one exception is a `.desktop` file: when its `Icon=`
-value resolves to a real application icon (an absolute path or a themed icon
-name), that icon is shown. Otherwise the file gets the generic application
-icon. This keeps the interface consistent without hiding the identity of
-installed applications.
+files, folders, or UI. A `.desktop` file is no exception: it shows the generic
+MDI application icon like any other file kind, and its `Icon=` value is only
+used for launching, never for display.
 
 **Navigation and selection**
 

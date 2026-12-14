@@ -25,10 +25,11 @@ pub use devices::Device;
 pub use entry::{FileEntry, FileKind};
 pub use error::{ArchiveError, FsError};
 pub use listing::{
-    DirectoryListing, DirectoryScanner, ListingBatch, ListingOptions, read_directory,
+    DirectoryListing, DirectoryScanner, ListingBatch, ListingFingerprint, ListingOptions,
+    fingerprint_of, read_directory,
 };
 pub use places::{Place, XdgDirs, places_for, places_for_usage};
 pub use settings::{Settings, ThemeMode, ViewMode};
-pub use sort::{SortKey, sort_entries};
+pub use sort::{SortKey, entry_ordering, sort_entries};
 pub use system::SystemInfo;
 pub use theme::{Color, Metrics, Motion, Palette, PaletteColors, PaletteMode, Theme, ThemeError};

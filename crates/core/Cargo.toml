@@ -14,7 +14,6 @@ toml = "1"
 dirs = "7"
 natord = "1"
 mime_guess = "2"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 imagesize = "0.15"
 png = "0.17"
 webp = "0.3"
@@ -28,7 +27,6 @@ bzip2 = "0.6"
 zstd = "0.14"
 sevenz-rust2 = { version = "0.24", default-features = false, features = ["aes256", "bzip2", "ppmd", "util"] }
 sysinfo = { version = "0.40", default-features = false, features = ["disk"] }
-notify = "6"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

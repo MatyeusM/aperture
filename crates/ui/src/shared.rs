@@ -3,12 +3,38 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use aperture_core::settings::Settings;
 use aperture_core::sort::SortKey;
 use cxx_qt_lib::QStringList;
 
 use crate::runtime;
+
+/// Operations running at least this long get a desktop notification on
+/// completion — the in-app toast is easy to miss once the user has
+/// switched away (e.g. during a long copy).
+pub(crate) const LONG_OPERATION_THRESHOLD: Duration = Duration::from_secs(30);
+
+/// Send a desktop notification via `notify-send`. Failure is silent: the
+/// app must run without optional tools, and the in-app toast still fired.
+pub(crate) fn notify_long_operation(body: &str) {
+    let _ = Command::new("notify-send")
+        .args(["-a", "Aperture", "Operation finished", body])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+/// Call `notify_long_operation` when the operation that started at
+/// `started` has run past [`LONG_OPERATION_THRESHOLD`].
+pub(crate) fn notify_if_long(started: Instant, body: &str) {
+    let elapsed = started.elapsed();
+    if elapsed >= LONG_OPERATION_THRESHOLD {
+        notify_long_operation(&format!("{body} (took {}s)", elapsed.as_secs()));
+    }
+}
 
 /// Update the in-memory settings and persist a snapshot on a worker.
 pub fn update_settings(update: impl FnOnce(&mut Settings)) {

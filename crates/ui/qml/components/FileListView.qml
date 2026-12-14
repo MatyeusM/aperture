@@ -20,6 +20,27 @@ ListView {
     signal newFileCommitted(string name)
     signal editCanceled()
 
+    // View-level hover bubble (see HoverTip): one instance above all
+    // delegate rows (z), positioned from the hovered row's label.
+    property var hoverTipOwner: null
+
+    function showHoverTip(owner, label, text) {
+        var p = label.mapToItem(root.contentItem, 0, 0);
+        hoverTip.maxWidth = Math.max(48, root.width - p.x - Theme.spaceSm);
+        hoverTip.text = text;
+        hoverTipOwner = owner;
+        hoverTip.x = p.x;
+        hoverTip.y = p.y - hoverTip.height - 4;
+        hoverTip.visible = true;
+    }
+
+    function hideHoverTip(owner) {
+        if (hoverTipOwner === owner) {
+            hoverTip.visible = false;
+            hoverTipOwner = null;
+        }
+    }
+
     model: root.controller
     clip: true
     // No focus in tabs (decisions/0001): keys route from Main's window
@@ -123,12 +144,26 @@ ListView {
         required property string modified
         required property string kindLabel
         required property string iconName
-        required property string customIcon
         required property bool isImage
         required property bool isArchive
         required property bool isDesktop
         required property int index
         property var itemCount: model.itemCount
+
+        onHoveredChanged: {
+            if (hovered && nameLabel.truncated && root.editingPath !== row.path)
+                nameTipTimer.restart();
+            else {
+                nameTipTimer.stop();
+                root.hideHoverTip(row);
+            }
+        }
+
+        onPathChanged: {
+            // Delegate reuse: never leave the previous file's bubble up.
+            nameTipTimer.stop();
+            root.hideHoverTip(row);
+        }
 
         width: ListView.view.width
         height: root.rowPx
@@ -170,7 +205,6 @@ ListView {
 
             AppIcon {
                 name: Icons.outline(row.iconName)
-                source: row.customIcon
                 size: 20
                 tint: Theme.text
             }
@@ -186,10 +220,16 @@ ListView {
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 Layout.fillWidth: true
-                // Elided names need a way back to the full text.
-                ToolTip.text: row.name
-                ToolTip.visible: row.hovered && nameLabel.truncated
-                ToolTip.delay: 600
+                // Elided names need a way back to the full text: an
+                // in-scene hover bubble (see HoverTip), never the ToolTip
+                // popup whose Wayland surface swallows clicks.
+                onTruncatedChanged: {
+                    if (!truncated) {
+                        nameTipTimer.stop();
+                        root.hideHoverTip(row);
+                    } else if (row.hovered)
+                        nameTipTimer.restart();
+                }
             }
 
             TextField {
@@ -273,6 +313,14 @@ ListView {
                 elide: Text.ElideRight
                 Layout.preferredWidth: 110
             }
+        }
+
+        // The full-name bubble lives at view level (above all rows);
+        // it has no MouseArea, so clicks/drags pass through to the row.
+        Timer {
+            id: nameTipTimer
+            interval: 600
+            onTriggered: root.showHoverTip(row, nameLabel, row.name)
         }
 
         property bool dragStarted: false
@@ -516,5 +564,11 @@ ListView {
             root.scrollRows(delta > 0 ? -1 : 1);
             event.accepted = true;
         }
+    }
+
+    HoverTip {
+        id: hoverTip
+        visible: false
+        z: 100
     }
 }

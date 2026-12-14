@@ -1,9 +1,7 @@
-//! `.desktop` parsing and the one place Aperture consults the system icon
-//! theme.
+//! `.desktop` parsing for launching entries and resolving default apps.
 //!
-//! Everything else uses the curated MDI set. For a `.desktop` file, an
-//! `Icon=` value may be an absolute path or a themed icon name; both are
-//! resolved here so the file can show the application's real icon.
+//! Aperture never consults the system icon theme: `.desktop` files display
+//! with the generic curated MDI application icon like every other file.
 
 use std::collections::HashMap;
 use std::fs;
@@ -47,18 +45,6 @@ impl DesktopEntry {
             return None;
         }
         parse_str(&String::from_utf8_lossy(&bytes))
-    }
-
-    pub fn icon_path(&self) -> Option<PathBuf> {
-        self.icon.as_deref().and_then(resolve_icon)
-    }
-
-    /// Resolve `Icon=` with relative paths taken against the directory
-    /// containing the `.desktop` file.
-    pub fn icon_path_near(&self, base_dir: &Path) -> Option<PathBuf> {
-        self.icon
-            .as_deref()
-            .and_then(|icon| resolve_icon_near(icon, Some(base_dir)))
     }
 }
 
@@ -129,213 +115,6 @@ fn unescape_desktop(value: &str) -> String {
         }
     }
     out
-}
-
-/// The icon for a `.desktop` file, if it declares one that can be resolved.
-pub fn icon_for(path: &Path) -> Option<PathBuf> {
-    let entry = parse(path)?;
-    match path.parent() {
-        Some(parent) => entry.icon_path_near(parent),
-        None => entry.icon_path(),
-    }
-}
-
-/// Resolve an `Icon=` value. Absolute paths and `~/` paths are used directly;
-/// names are searched in the XDG icon directories, hicolor first, then the
-/// installed themes and pixmap folders.
-pub fn resolve_icon(icon: &str) -> Option<PathBuf> {
-    resolve_icon_near(icon, None)
-}
-
-fn resolve_icon_near(icon: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
-    let icon = icon.trim();
-    if icon.is_empty() {
-        return None;
-    }
-    if let Some(path) = explicit_icon(icon) {
-        return Some(path);
-    }
-    if icon.contains('/') {
-        // Relative icon paths (e.g. `./pixmaps/app.png`) resolve against
-        // the .desktop file's directory when we know it.
-        let base = base_dir?;
-        let candidate = base.join(icon);
-        return candidate.is_file().then_some(candidate);
-    }
-
-    // `Icon=firefox.png` names a file, not a theme name: searching for
-    // `firefox.png.png` would never match, so strip a known extension.
-    let search_name: &str = ["svg", "png", "xpm"]
-        .iter()
-        .find_map(|extension| {
-            icon.strip_suffix(&format!(".{extension}"))
-                .filter(|stem| !stem.is_empty())
-        })
-        .unwrap_or(icon);
-
-    let cache = icon_cache();
-    if let Ok(cache) = cache.lock()
-        && let Some(cached) = cache.get(search_name)
-    {
-        return cached.clone();
-    }
-
-    let resolved = search_icon_in(&icon_roots(), search_name);
-    // Cache hits only, bounded: caching misses forever would hide an
-    // icon installed mid-session until restart, and an unbounded cache
-    // fed by untrusted .desktop files grows without limit.
-    if let Some(path) = &resolved
-        && let Ok(mut cache) = cache.lock()
-    {
-        if cache.len() >= 512 {
-            cache.clear();
-        }
-        cache.insert(search_name.to_string(), Some(path.clone()));
-    }
-    resolved
-}
-
-fn explicit_icon(icon: &str) -> Option<PathBuf> {
-    if let Some(rest) = icon.strip_prefix("~/") {
-        let path = dirs::home_dir()?.join(rest);
-        return path.is_file().then_some(path);
-    }
-    if icon.starts_with('/') {
-        let path = PathBuf::from(icon);
-        return path.is_file().then_some(path);
-    }
-    None
-}
-
-fn icon_cache() -> &'static Mutex<HashMap<String, Option<PathBuf>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<PathBuf>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn icon_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-
-    if let Some(data) = dirs::data_dir() {
-        roots.push(data.join("icons"));
-        roots.push(data.join("pixmaps"));
-    }
-    if let Some(home) = dirs::home_dir() {
-        roots.push(home.join(".icons"));
-    }
-
-    // Empty XDG_DATA_DIRS is invalid per spec and means the defaults;
-    // relative entries would search the process working directory.
-    let data_dirs = std::env::var("XDG_DATA_DIRS")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    for directory in data_dirs
-        .split(':')
-        .filter(|part| !part.is_empty() && Path::new(part).is_absolute())
-    {
-        let directory = PathBuf::from(directory);
-        roots.push(directory.join("icons"));
-        roots.push(directory.join("pixmaps"));
-    }
-
-    let mut unique = Vec::new();
-    for root in roots {
-        if !unique.contains(&root) {
-            unique.push(root);
-        }
-    }
-    unique
-}
-
-fn search_icon_in(roots: &[PathBuf], name: &str) -> Option<PathBuf> {
-    for root in roots {
-        if let Some(path) = find_in_icon_root(root, name) {
-            return Some(path);
-        }
-    }
-    None
-}
-
-fn find_in_icon_root(root: &Path, name: &str) -> Option<PathBuf> {
-    // A few themes and all pixmap directories store files at the root.
-    for extension in ["svg", "png", "xpm"] {
-        let path = root.join(format!("{name}.{extension}"));
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-
-    if let Some(path) = find_in_theme(&root.join("hicolor"), name) {
-        return Some(path);
-    }
-
-    // Sort theme directories so the winner does not depend on raw
-    // filesystem iteration order (hicolor above always wins first).
-    let mut themes: Vec<PathBuf> = fs::read_dir(root)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    themes.sort();
-    for theme in themes {
-        if !theme.is_dir() {
-            continue;
-        }
-        if theme
-            .file_name()
-            .is_some_and(|file_name| file_name == "hicolor")
-        {
-            continue;
-        }
-        if let Some(path) = find_in_theme(&theme, name) {
-            return Some(path);
-        }
-    }
-    None
-}
-
-fn find_in_theme(theme: &Path, name: &str) -> Option<PathBuf> {
-    // Applications normally declare app icons, but an Icon= name can also
-    // live in devices/places/status/actions/... categories.
-    for category in [
-        "apps",
-        "devices",
-        "places",
-        "status",
-        "actions",
-        "emblems",
-        "mimetypes",
-        "categories",
-    ] {
-        let scalable = theme
-            .join("scalable")
-            .join(category)
-            .join(format!("{name}.svg"));
-        if scalable.is_file() {
-            return Some(scalable);
-        }
-
-        for size in ["256x256", "128x128", "64x64", "48x48", "32x32", "16x16"] {
-            for extension in ["png", "svg", "xpm"] {
-                let path = theme
-                    .join(size)
-                    .join(category)
-                    .join(format!("{name}.{extension}"));
-                if path.is_file() {
-                    return Some(path);
-                }
-            }
-        }
-
-        let dir = theme.join(category);
-        for extension in ["svg", "png", "xpm"] {
-            let path = dir.join(format!("{name}.{extension}"));
-            if path.is_file() {
-                return Some(path);
-            }
-        }
-    }
-    None
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {
@@ -509,32 +288,6 @@ Icon=firefox-private
     }
 
     #[test]
-    fn resolves_absolute_icons() {
-        let dir = tempfile::tempdir().unwrap();
-        let icon = dir.path().join("app.svg");
-        fs::write(&icon, b"<svg/>").unwrap();
-        let entry = format!("[Desktop Entry]\nIcon={}\n", icon.display());
-        assert_eq!(parse_str(&entry).unwrap().icon_path(), Some(icon));
-    }
-
-    #[test]
-    fn finds_hicolor_and_pixmap_icons() {
-        let dir = tempfile::tempdir().unwrap();
-        let icons = dir.path().join("icons");
-        let scalable = icons.join("hicolor").join("scalable").join("apps");
-        fs::create_dir_all(&scalable).unwrap();
-        let svg = scalable.join("demo.svg");
-        fs::write(&svg, b"<svg/>").unwrap();
-        assert_eq!(find_in_icon_root(&icons, "demo"), Some(svg));
-
-        let pixmaps = dir.path().join("pixmaps");
-        fs::create_dir_all(&pixmaps).unwrap();
-        let png = pixmaps.join("other.png");
-        fs::write(&png, b"png").unwrap();
-        assert_eq!(find_in_icon_root(&pixmaps, "other"), Some(png));
-    }
-
-    #[test]
     fn default_id_picks_first_existing_default() {
         let text = "\
 [Added Associations]
@@ -554,11 +307,5 @@ text/plain=gedit.desktop;
             Some("gedit.desktop")
         );
         assert_eq!(default_id_in(text, "image/png", exists), None);
-    }
-
-    #[test]
-    fn missing_icons_are_not_invented() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(find_in_icon_root(dir.path(), "definitely-missing"), None);
     }
 }

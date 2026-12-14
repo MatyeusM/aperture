@@ -20,7 +20,6 @@ ItemDelegate {
     property string sizeLabel: view ? view.cellValue(flatIndex, "sizeLabel") : ""
     property string kindLabel: view ? view.cellValue(flatIndex, "kindLabel") : ""
     property string iconName: view ? view.cellValue(flatIndex, "iconName") : ""
-    property string customIcon: view ? view.cellValue(flatIndex, "customIcon") : ""
     property string itemCount: ""
 
     property var controller: null
@@ -48,6 +47,23 @@ ItemDelegate {
 
     readonly property bool currentItem: !!cell.view
         && cell.view.currentIndex === cell.flatIndex
+
+    onHoveredChanged: {
+        if (hovered && nameText.truncated && !renameLoader.active)
+            nameTipTimer.restart();
+        else {
+            nameTipTimer.stop();
+            if (cell.view)
+                cell.view.hideHoverTip(cell);
+        }
+    }
+
+    onPathChanged: {
+        // Delegate reuse: never leave the previous file's bubble up.
+        nameTipTimer.stop();
+        if (cell.view)
+            cell.view.hideHoverTip(cell);
+    }
 
     Accessible.name: cell.name + ", " + cell.kindLabel
     Accessible.description: cell.isDir ? qsTr("Folder") : cell.sizeLabel
@@ -97,11 +113,8 @@ ItemDelegate {
             AppIcon {
                 anchors.bottom: parent.bottom
                 anchors.horizontalCenter: parent.horizontalCenter
-                anchors.bottomMargin: cell.customIcon.length
-                    ? 0
-                    : IconMetrics.baselineMargin(Icons.outline(cell.iconName.length ? cell.iconName : "file-outline")) * cell.visualSize / 24
+                anchors.bottomMargin: IconMetrics.baselineMargin(Icons.outline(cell.iconName.length ? cell.iconName : "file-outline")) * cell.visualSize / 24
                 name: cell.iconName.length ? Icons.outline(cell.iconName) : "file-outline"
-                source: cell.customIcon
                 size: cell.visualSize
                 tint: Theme.text
             }
@@ -126,12 +139,29 @@ ItemDelegate {
             verticalAlignment: Text.AlignTop
             wrapMode: Text.Wrap
             // Two lines, then elide: unbounded wrapping let one long name
-            // grow its whole row. The full name stays in the tooltip.
+            // grow its whole row. The full name stays in the hover bubble.
             maximumLineCount: 2
             elide: Text.ElideRight
-            ToolTip.text: cell.name
-            ToolTip.visible: cell.hovered && nameText.truncated
-            ToolTip.delay: 600
+            onTruncatedChanged: {
+                if (!truncated) {
+                    nameTipTimer.stop();
+                    if (cell.view)
+                        cell.view.hideHoverTip(cell);
+                } else if (cell.hovered)
+                    nameTipTimer.restart();
+            }
+        }
+
+        // The full-name bubble lives at view level (FileGridView) so it
+        // paints above sibling cells; it has no MouseArea, so clicks and
+        // drags pass through to this cell.
+        Timer {
+            id: nameTipTimer
+            interval: 600
+            onTriggered: {
+                if (cell.view)
+                    cell.view.showHoverTip(cell, nameText, cell.name);
+            }
         }
 
         Loader {

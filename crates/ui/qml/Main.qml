@@ -21,6 +21,23 @@ ApplicationWindow {
         PlacesModel.refresh();
     }
 
+    // Latches for the lazy archive/image pages below: once a page kind
+    // has been shown, its Loader stays active for the session. Set from
+    // the TabsModel change signal — setting them from the Loaders'
+    // own onActiveChanged would loop with their `active` bindings.
+    property bool archiveEverActive: false
+    property bool viewerEverActive: false
+
+    Connections {
+        target: TabsModel
+        function onActiveKindChanged() {
+            if (TabsModel.activeKind === "archive")
+                window.archiveEverActive = true;
+            else if (TabsModel.activeKind === "image")
+                window.viewerEverActive = true;
+        }
+    }
+
     FontLoader { source: "qrc:/assets/fonts/rajdhani/Rajdhani-Regular.ttf" }
     FontLoader { source: "qrc:/assets/fonts/rajdhani/Rajdhani-Medium.ttf" }
     FontLoader { source: "qrc:/assets/fonts/rajdhani/Rajdhani-SemiBold.ttf" }
@@ -74,17 +91,30 @@ ApplicationWindow {
                 onRequestExtractHere: function(path) { archive.extractHere(path); }
             }
 
-            ArchivePage {
-                id: archivePage
-                model: archive
-                onRequestPassword: dialogs.password()
-                onCloseRequested: TabsModel.closeActive()
+            // Archive and image pages are constructed lazily on first
+            // use (and kept alive afterwards): a plain browser session
+            // never pays their QML object trees at startup.
+            Loader {
+                id: archiveLoader
+                active: window.archiveEverActive || TabsModel.activeKind === "archive"
+                sourceComponent: Component {
+                    ArchivePage {
+                        model: archive
+                        onRequestPassword: dialogs.password()
+                        onCloseRequested: TabsModel.closeActive()
+                    }
+                }
             }
 
-            ImageViewerPage {
-                id: viewerPage
-                model: viewer
-                onCloseRequested: TabsModel.closeActive()
+            Loader {
+                id: viewerLoader
+                active: window.viewerEverActive || TabsModel.activeKind === "image"
+                sourceComponent: Component {
+                    ImageViewerPage {
+                        model: viewer
+                        onCloseRequested: TabsModel.closeActive()
+                    }
+                }
             }
         }
     }
@@ -307,24 +337,24 @@ ApplicationWindow {
 
     // Archive: arrows move the current entry, Enter opens, Backspace/Alt+Up
     // go to the parent folder inside the archive.
-    Shortcut { sequence: "Up"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.moveCurrent(-1) }
-    Shortcut { sequence: "Down"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.moveCurrent(1) }
-    Shortcut { sequence: "PgUp"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.movePage(-1) }
-    Shortcut { sequence: "PgDown"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.movePage(1) }
-    Shortcut { sequence: "Home"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.moveToEdge(true) }
-    Shortcut { sequence: "End"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.moveToEdge(false) }
-    Shortcut { sequence: "Return"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.openCurrent() }
-    Shortcut { sequence: "Enter"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archivePage.openCurrent() }
+    Shortcut { sequence: "Up"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archiveLoader.item.moveCurrent(-1) }
+    Shortcut { sequence: "Down"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archiveLoader.item.moveCurrent(1) }
+    Shortcut { sequence: "PgUp"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archiveLoader.item.movePage(-1) }
+    Shortcut { sequence: "PgDown"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archiveLoader.item.movePage(1) }
+    Shortcut { sequence: "Home"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archiveLoader.item.moveToEdge(true) }
+    Shortcut { sequence: "End"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archiveLoader.item.moveToEdge(false) }
+    Shortcut { sequence: "Return"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archiveLoader.item.openCurrent() }
+    Shortcut { sequence: "Enter"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archiveLoader.item.openCurrent() }
     Shortcut { sequence: "Backspace"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archive.goUp() }
     Shortcut { sequence: "Alt+Up"; enabled: TabsModel.activeKind === "archive" && !window.isDialogOpen(); onActivated: archive.goUp() }
 
     // Image viewer: zoom keys and WASD pan (Left/Right/Ctrl+C are above).
-    Shortcut { sequence: "+"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.zoomIn() }
-    Shortcut { sequence: "="; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.zoomIn() }
-    Shortcut { sequence: "-"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.zoomOut() }
-    Shortcut { sequence: "0"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.fit() }
-    Shortcut { sequence: "W"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.panBy(0, -80) }
-    Shortcut { sequence: "A"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.panBy(-80, 0) }
-    Shortcut { sequence: "S"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.panBy(0, 80) }
-    Shortcut { sequence: "D"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerPage.panBy(80, 0) }
+    Shortcut { sequence: "+"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerLoader.item.zoomIn() }
+    Shortcut { sequence: "="; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerLoader.item.zoomIn() }
+    Shortcut { sequence: "-"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerLoader.item.zoomOut() }
+    Shortcut { sequence: "0"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerLoader.item.fit() }
+    Shortcut { sequence: "W"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerLoader.item.panBy(0, -80) }
+    Shortcut { sequence: "A"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerLoader.item.panBy(-80, 0) }
+    Shortcut { sequence: "S"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerLoader.item.panBy(0, 80) }
+    Shortcut { sequence: "D"; enabled: TabsModel.activeKind === "image" && !window.isDialogOpen(); onActivated: viewerLoader.item.panBy(80, 0) }
 }

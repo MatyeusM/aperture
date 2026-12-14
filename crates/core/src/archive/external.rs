@@ -456,16 +456,41 @@ fn parse_7z_listing(text: &str) -> Vec<ArchiveEntry> {
 }
 
 fn parse_tool_time(value: &str) -> Option<SystemTime> {
-    use chrono::{NaiveDateTime, TimeZone, Utc};
-
     if value.len() < 19 {
         return None;
     }
     // Byte-index slicing panics when byte 19 splits a multi-byte
     // character in tool output; `get` returns None instead.
     let prefix = value.get(..19)?;
-    let naive = NaiveDateTime::parse_from_str(prefix, "%Y-%m-%d %H:%M:%S").ok()?;
-    Some(Utc.from_utc_datetime(&naive).into())
+    let bytes = prefix.as_bytes();
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b' '
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let field = |start: usize, len: usize| -> Option<i64> {
+        let digits = std::str::from_utf8(bytes.get(start..start + len)?).ok()?;
+        if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse().ok()
+    };
+    let secs = crate::entry::epoch_seconds_from_civil(
+        field(0, 4)?,
+        field(5, 2)? as u32,
+        field(8, 2)? as u32,
+        field(11, 2)? as u32,
+        field(14, 2)? as u32,
+        field(17, 2)? as u32,
+    )?;
+    if secs >= 0 {
+        SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs as u64, 0))
+    } else {
+        SystemTime::UNIX_EPOCH.checked_sub(Duration::new(secs.unsigned_abs(), 0))
+    }
 }
 
 fn parse_unix_mode(value: &str) -> Option<u32> {

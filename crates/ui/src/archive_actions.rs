@@ -3,6 +3,7 @@
 use core::pin::Pin;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use cxx_qt::Threading;
 
@@ -58,6 +59,7 @@ impl ArchiveModel {
         let token = generation.load(Ordering::SeqCst);
         let thread = self.qt_thread();
         std::thread::spawn(move || {
+            let started = Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 aperture_core::archive::extract_temporary(
                     &archive,
@@ -70,6 +72,11 @@ impl ArchiveModel {
                     "extraction failed unexpectedly".into(),
                 ))
             });
+            let note = match &result {
+                Ok(extracted) => format!("Extracted {}", extracted.display()),
+                Err(error) => format!("Extract failed: {error}"),
+            };
+            crate::shared::notify_if_long(started, &note);
             let _ = thread.queue(move |mut object| {
                 if generation.load(Ordering::SeqCst) != token {
                     return; // user moved to another archive meanwhile
@@ -111,6 +118,7 @@ impl ArchiveModel {
         let token = generation.load(Ordering::SeqCst);
         let thread = self.qt_thread();
         std::thread::spawn(move || {
+            let started = Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 aperture_core::archive::extract_entries_to(
                     &archive,
@@ -124,6 +132,15 @@ impl ArchiveModel {
                     "extraction failed unexpectedly".into(),
                 ))
             });
+            let note = match &result {
+                Ok(paths) => format!(
+                    "Extracted {} item(s) to {}",
+                    paths.len(),
+                    destination.display()
+                ),
+                Err(error) => format!("Extract failed: {error}"),
+            };
+            crate::shared::notify_if_long(started, &note);
             let _ = thread.queue(move |mut object| {
                 if generation.load(Ordering::SeqCst) != token {
                     return;
@@ -165,6 +182,7 @@ impl ArchiveModel {
         self.as_mut().set_message(cxx_qt_lib::QString::default());
         let thread = self.qt_thread();
         std::thread::spawn(move || {
+            let started = Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let destination =
                     aperture_core::archive::extraction_destination(&path, password.as_deref());
@@ -176,6 +194,13 @@ impl ArchiveModel {
                     "extraction failed unexpectedly".into(),
                 ))
             });
+            let note = match &result {
+                Ok((destination, report)) => {
+                    format!("{} → {}", report.summary(), destination.display())
+                }
+                Err(error) => format!("Extract failed: {error}"),
+            };
+            crate::shared::notify_if_long(started, &note);
             let _ = thread.queue(move |mut object| {
                 if generation.load(Ordering::SeqCst) != token {
                     return; // stale: extraction state belongs to current archive

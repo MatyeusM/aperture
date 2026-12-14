@@ -24,9 +24,8 @@ muted blue-grey text, and a neon cyan primary. The local checkout lives in
   slightly positive at small sizes.
 - **MDI SVGs** for UI and file-type icons. Icons are monochrome and inherit the
   text color; only the brand mark keeps its own color. Aperture never asks the
-  Linux icon theme for normal files, folders, or UI icons. The single exception
-  is a `.desktop` file whose `Icon=` value names a real application icon; that
-  icon is resolved and shown instead of the generic MDI fallback.
+  Linux icon theme for files, folders, or UI icons — `.desktop` files included:
+  they show the generic MDI application icon, never their declared `Icon=`.
 - **Restrained motion**: 120 ms for hover/press, 180 ms for panels and page
   changes. No bounce, no parallax. All motion is gated by `Theme.animations`.
 - **Chamfered or square geometry.** v1 uses square corners everywhere: controls,

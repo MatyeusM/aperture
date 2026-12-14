@@ -85,6 +85,7 @@ impl AppController {
         self.as_mut().set_operation_progress(-1.0);
         self.as_mut()
             .set_operation_label(QString::from(format!("{label} {} items", sources.len())));
+        let started = Instant::now();
         std::thread::spawn(move || {
             let _guard = FILE_OP_LOCK
                 .lock()
@@ -93,6 +94,16 @@ impl AppController {
                 aperture_core::ops::transfer_with(&sources, &destination, cut, &job)
             }))
             .unwrap_or_else(|_| Err(FsError::message("The operation failed unexpectedly")));
+            let note = match &result {
+                Ok(created) if !created.is_empty() => {
+                    Some(format!("{label} {} items", created.len()))
+                }
+                Ok(_) => None,
+                Err(error) => Some(format!("{label} failed: {error}")),
+            };
+            if let Some(note) = note {
+                crate::shared::notify_if_long(started, &note);
+            }
             let _ = thread.queue(move |mut object| {
                 if op_generation.load(std::sync::atomic::Ordering::SeqCst) != seq {
                     return; // superseded; newer operation owns busy state
@@ -350,6 +361,7 @@ impl AppController {
         let thread = self.as_ref().qt_thread();
         let op_generation = self.as_mut().rust_mut().op_generation.clone();
         let seq = op_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let started = Instant::now();
         std::thread::spawn(move || {
             // Snapshot windows immediately before the spawn (still under
             // the lock, so the gap stays minimal), run the operation,
@@ -367,6 +379,16 @@ impl AppController {
             match (&before, &result) {
                 (Some(before), Ok(pid)) if opening => wait_for_window(before, *pid),
                 _ => {}
+            }
+            if !opening {
+                // Long file operations notify on completion even when a
+                // newer operation superseded the in-app toast.
+                let label = success.unwrap_or("Operation");
+                let body = match &result {
+                    Ok(_) => label.to_string(),
+                    Err(error) => format!("{label} failed: {error}"),
+                };
+                crate::shared::notify_if_long(started, &body);
             }
             let _ = thread.queue(move |mut object| {
                 if opening {

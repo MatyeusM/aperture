@@ -107,14 +107,14 @@ impl AppController {
                     }
                     let callback_thread = watch_thread.clone();
                     let callback_generation = watch_generation.clone();
-                    match aperture_core::watch::FolderWatcher::start(&watch_path, move || {
+                    match aperture_core::watch::FolderWatcher::start(&watch_path, move |batch| {
                         let worker = callback_thread.clone();
                         let watched = callback_generation.clone();
                         let _ = worker.queue(move |mut object| {
                             if watched.load(Ordering::SeqCst) != token {
                                 return;
                             }
-                            object.as_mut().quiet_reload();
+                            object.as_mut().apply_watch_batch(batch);
                         });
                     }) {
                         Ok(started) => {
@@ -171,6 +171,8 @@ impl AppController {
                     hidden: listing.hidden_count,
                     total: listing.total_size,
                     errors: 0,
+                    fingerprint: listing.fingerprint,
+                    presorted: true,
                 },
                 true,
                 options.sort,
@@ -182,7 +184,10 @@ impl AppController {
 
         let sort = options.sort;
         let ascending = options.ascending;
-        let cached_entries = cached.as_ref().map(|listing| listing.entries.clone());
+        // Only the fingerprint crosses into the worker: the revalidation
+        // compares cumulative batch fingerprints, so neither the cached
+        // entries nor a second clone of every scanned entry is needed.
+        let cached_fingerprint = cached.as_ref().map(|listing| listing.fingerprint);
         let panic_thread = thread.clone();
         let panic_generation = generation.clone();
         std::thread::spawn(move || {
@@ -206,7 +211,6 @@ impl AppController {
 
                 let started = Instant::now();
                 let mut pending = Vec::new();
-                let mut all_entries = Vec::new();
                 let mut flushed = false;
 
                 loop {
@@ -214,14 +218,19 @@ impl AppController {
                         return;
                     }
                     let batch = scanner.next_batch(128);
-                    all_entries.extend(batch.entries.iter().cloned());
+                    let fingerprint = batch.fingerprint;
 
                     if !flushed {
                         pending.extend(batch.entries);
-                        // Cap the initial buffer so a large, fast directory still
-                        // streams in chunks instead of one huge model insertion.
+                        // Buffer until the scan completes so typical local
+                        // folders (e.g. /bin, a few thousand entries in
+                        // ~10 ms) paint once, already sorted, instead of
+                        // flashing arrival order and re-sorting at the end
+                        // (folders visibly jumping to the top). Slow scans
+                        // still flush after 120 ms and stream from there;
+                        // the entry cap is only a memory safety bound.
                         let ready = batch.done
-                            || pending.len() >= 256
+                            || pending.len() >= 100_000
                             || started.elapsed() >= Duration::from_millis(120);
                         if !ready {
                             continue;
@@ -234,11 +243,7 @@ impl AppController {
                         let total = batch.total_size;
                         let errors = batch.errors;
                         let done = batch.done;
-                        if done
-                            && cached_entries.as_ref().is_some_and(|cached| {
-                                aperture_core::listing::same_listing(cached, &all_entries)
-                            })
-                        {
+                        if done && cached_fingerprint == Some(fingerprint) {
                             let worker = thread.clone();
                             let stale = generation.clone();
                             let _ = worker.queue(move |mut object| {
@@ -263,6 +268,8 @@ impl AppController {
                                         hidden,
                                         total,
                                         errors,
+                                        fingerprint,
+                                        presorted: done,
                                     },
                                     done,
                                     sort,
@@ -278,27 +285,15 @@ impl AppController {
                             return;
                         }
                     } else {
+                        // No fingerprint skip here: fresh batches have
+                        // already replaced the cached snapshot, so the
+                        // final batch (and the closing sort) must apply
+                        // even when the contents turn out identical.
                         let entries = batch.entries;
                         let hidden = batch.hidden_count;
                         let total = batch.total_size;
                         let errors = batch.errors;
                         let done = batch.done;
-                        if done
-                            && cached_entries.as_ref().is_some_and(|cached| {
-                                aperture_core::listing::same_listing(cached, &all_entries)
-                            })
-                        {
-                            let worker = thread.clone();
-                            let stale = generation.clone();
-                            let _ = worker.queue(move |mut object| {
-                                if stale.load(Ordering::SeqCst) != token {
-                                    return;
-                                }
-                                object.as_mut().set_hidden_count(hidden as i32);
-                                object.as_mut().set_loading(false);
-                            });
-                            return;
-                        }
                         let worker = thread.clone();
                         let stale = generation.clone();
                         if worker
@@ -312,6 +307,8 @@ impl AppController {
                                         hidden,
                                         total,
                                         errors,
+                                        fingerprint,
+                                        presorted: false,
                                     },
                                     done,
                                     sort,

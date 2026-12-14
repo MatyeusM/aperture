@@ -760,6 +760,25 @@ fn libc_exdev() -> i32 {
     18
 }
 
+/// Try a filesystem reflink (CoW clone) of `reader`'s file into the
+/// freshly created empty `writer`. Returns false on any failure —
+/// unsupported filesystem, cross-device, read-only target — leaving
+/// both files untouched for the byte-copy fallback.
+#[cfg(unix)]
+fn try_reflink(reader: &fs::File, writer: &fs::File) -> bool {
+    use std::os::unix::io::AsRawFd;
+    // Linux FICLONE: clone the entire source file into the destination.
+    const FICLONE: libc::c_ulong = 0x4004_9409;
+    // SAFETY: both fds are valid open files for the call duration; the
+    // kernel copies no user memory beyond the fd values passed by pointer.
+    unsafe { libc::ioctl(writer.as_raw_fd(), FICLONE, reader.as_raw_fd()) == 0 }
+}
+
+#[cfg(not(unix))]
+fn try_reflink(_reader: &fs::File, _writer: &fs::File) -> bool {
+    false
+}
+
 fn copy_recursive(source: &Path, target: &Path, job: &Job) -> Result<(), FsError> {
     if job.is_cancelled() {
         return Err(FsError::message("Operation cancelled"));
@@ -810,8 +829,15 @@ fn copy_recursive(source: &Path, target: &Path, job: &Job) -> Result<(), FsError
         .create_new(true)
         .open(target)
         .map_err(|error| FsError::io(target, error))?;
-    let copied =
-        std::io::copy(&mut reader, &mut writer).map_err(|error| FsError::io(target, error))?;
+    // Reflink first (btrfs/xfs CoW clone): on supporting filesystems this
+    // turns the copy into a metadata operation and preserves sparseness.
+    // The ioctl either clones the whole file or fails without copying, so
+    // falling back to a byte copy from offset 0 is always safe.
+    let copied = if try_reflink(&reader, &writer) {
+        metadata.len()
+    } else {
+        std::io::copy(&mut reader, &mut writer).map_err(|error| FsError::io(target, error))?
+    };
     drop(writer);
     fs::set_permissions(target, metadata.permissions())
         .map_err(|error| FsError::io(target, error))?;

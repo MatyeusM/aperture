@@ -45,7 +45,10 @@
 - [ ] opening files directly from archives
 - [ ] undo journal
 - [ ] overwrite/conflict dialog
-- [ ] hover previews, then image, PDF and document previews
+- [ ] hover previews, then image, PDF and document previews. Hovering a
+      previewable file for ~5 s opens a preview popup near the mouse cursor,
+      sized to as much of the application window as possible without
+      overlapping the cursor itself, with an accent frame around the content
 - [ ] folder child counts, with a bounded fast pass and streamed `dataChanged`
 - [ ] packaging and portal integration
 
@@ -65,10 +68,6 @@
   event filter like Folio's `KineticScroll`: accumulate wheel deltas into a
   target row, ease `contentY` to that row, and keep accumulating while an
   animation is in flight.
-- **Notify when a long operation finishes.** If a copy, cut/move, or other
-  large operation has been running for more than 30 seconds, send a desktop
-  notification on completion (via `notify-send` or the notifications D-Bus
-  API) naming the operation and result.
 
 ## Explicit non-goals
 

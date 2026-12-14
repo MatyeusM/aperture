@@ -16,6 +16,16 @@ Button {
     property bool toggleable: false
     property bool pingOnClick: false
     property real flash: 0
+    property bool showTip: false
+
+    onHoveredChanged: {
+        if (hovered && root.label.length > 0)
+            tipTimer.restart();
+        else {
+            tipTimer.stop();
+            showTip = false;
+        }
+    }
 
     function ping() {
         flashAnimation.restart();
@@ -37,6 +47,9 @@ Button {
 
     width: 32
     height: 32
+    // Raise above layout siblings while the bubble is up, or the next
+    // button would paint over its tail.
+    z: showTip ? 100 : 0
     padding: 0
     display: AbstractButton.IconOnly
     // No focus inside tabs (docs/decisions/0001): toolbar/keyboard actions
@@ -48,9 +61,22 @@ Button {
 
     Accessible.name: root.label
     Accessible.description: root.label
-    ToolTip.text: root.label
-    ToolTip.visible: root.hovered
-    ToolTip.delay: 400
+    // In-scene hover bubble instead of the ToolTip popup, whose Wayland
+    // surface captures clicks meant for this button (see HoverTip).
+    HoverTip {
+        id: tip
+        visible: root.showTip
+        text: root.label
+        x: (root.width - width) / 2
+        y: root.height + 4
+        z: 20
+    }
+
+    Timer {
+        id: tipTimer
+        interval: 400
+        onTriggered: root.showTip = true
+    }
 
     background: ChamferRect {
         // The active fill is the only persistent state; hover/down are

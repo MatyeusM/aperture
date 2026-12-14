@@ -4,7 +4,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 /// A broad file category used for icons and copy.
@@ -100,11 +99,6 @@ pub struct FileEntry {
     pub kind: FileKind,
     pub hidden: bool,
     pub icon: &'static str,
-    /// A real icon path from a `.desktop` entry's `Icon=` value.
-    ///
-    /// This is the only case where Aperture leaves the curated MDI set. The
-    /// bridge exposes it as a file URL; when absent, `icon` is used.
-    pub custom_icon: Option<PathBuf>,
     pub description: &'static str,
     /// Number of children for folders, filled in by a bounded background pass.
     /// `None` means unknown; no partial count is ever shown.
@@ -120,8 +114,23 @@ impl FileEntry {
         Self::from_components(entry.path(), entry.file_name())
     }
 
+    /// Build the entry for one named child of `parent` directly (two
+    /// stats on the child itself), without scanning the parent. Used to
+    /// apply single-file watcher events.
+    pub fn from_child(parent: &Path, name: &std::ffi::OsStr) -> Option<Self> {
+        Self::from_components(parent.join(name), name.to_os_string())
+    }
+
     fn from_components(path: PathBuf, file_name: std::ffi::OsString) -> Option<Self> {
         let name = file_name.to_string_lossy().into_owned();
+        let hidden = name.starts_with('.');
+        // Borrowed slice of the original-case extension: classification
+        // compares case-insensitively, so no lowercased copy is allocated
+        // here (the stored field below is the only one).
+        let extension_raw = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
         let link_meta = fs::symlink_metadata(&path).ok()?;
         let is_symlink = link_meta.file_type().is_symlink();
         // A symlink whose target cannot be stat'd is only "broken" when the
@@ -144,7 +153,7 @@ impl FileEntry {
         let (is_dir, size, modified, kind) = match target_metadata {
             Some(Ok(metadata)) => {
                 let is_dir = metadata.is_dir();
-                let kind = kind_for(&path, is_dir, &metadata);
+                let kind = kind_for_extension(&path, extension_raw, is_dir, &metadata);
                 (
                     is_dir,
                     if is_dir { 0 } else { metadata.len() },
@@ -156,20 +165,10 @@ impl FileEntry {
             None => (false, 0, None, FileKind::BrokenLink),
         };
 
-        let extension = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-
-        let custom_icon = if kind == FileKind::Desktop {
-            crate::desktop::icon_for(&path)
-        } else {
-            None
-        };
+        let extension = extension_raw.to_ascii_lowercase();
 
         Some(Self {
-            name: name.clone(),
+            name,
             path,
             is_dir,
             is_symlink,
@@ -177,9 +176,8 @@ impl FileEntry {
             modified,
             extension,
             kind,
-            hidden: name.starts_with('.'),
+            hidden,
             icon: kind.icon(),
-            custom_icon,
             description: kind.label(),
             item_count: None,
         })
@@ -192,15 +190,63 @@ impl FileEntry {
         // `find` could return the wrong one.
         if let Some(parent) = path.parent()
             && let Ok(entries) = fs::read_dir(parent)
-            && let Some(entry) = entries
+            && let Some(found) = entries
                 .filter_map(Result::ok)
                 .find(|entry| entry.file_name() == file_name)
         {
-            return Self::from_dir_entry(&entry);
+            Self::from_dir_entry(&found)
+        } else {
+            // Execute-only parents (mode 0111) cannot be listed but the entry
+            // itself is reachable by path: build directly from its metadata.
+            Self::from_components(path.to_path_buf(), file_name.to_os_string())
         }
-        // Execute-only parents (mode 0111) cannot be listed but the entry
-        // itself is reachable by path: build directly from its metadata.
-        Self::from_components(path.to_path_buf(), file_name.to_os_string())
+    }
+
+    /// Hash of exactly the values a listing row renders (see
+    /// `listing::same_listing`): path, name, type, displayed size and
+    /// modified minute, kind/icon/description, hidden, and
+    /// symlink-ness. `item_count` is excluded — it is filled in later by
+    /// a background pass and must not by itself mark a listing changed.
+    /// Used to fingerprint whole listings on worker threads so change
+    /// detection never clones entries just to compare them.
+    pub fn rendered_hash(&self) -> u64 {
+        fn mix(state: &mut u64, bytes: &[u8]) {
+            for byte in bytes {
+                *state ^= u64::from(*byte);
+                *state = state.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            *state ^= 0xff;
+            *state = state.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        fn mix_path(state: &mut u64, path: &Path) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                mix(state, path.as_os_str().as_bytes());
+            }
+            #[cfg(not(unix))]
+            {
+                mix(state, path.to_string_lossy().as_bytes());
+            }
+        }
+
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        mix_path(&mut hash, &self.path);
+        mix(&mut hash, self.name.as_bytes());
+        mix(
+            &mut hash,
+            &[
+                u8::from(self.is_dir),
+                u8::from(self.is_symlink),
+                u8::from(self.hidden),
+            ],
+        );
+        mix(&mut hash, human_size(self.size).as_bytes());
+        mix(&mut hash, format_modified(self.modified).as_bytes());
+        mix(&mut hash, &[self.kind as u8]);
+        mix(&mut hash, self.icon.as_bytes());
+        mix(&mut hash, self.description.as_bytes());
+        hash
     }
 
     pub fn is_image(&self) -> bool {
@@ -236,131 +282,101 @@ fn cached_mime(extension: &str, path: &Path) -> Option<&'static str> {
     })
 }
 
+/// Case-insensitive extension match without allocating a lowercased copy:
+/// classification runs for every entry in a listing.
+fn extension_is(extension: &str, choices: &[&str]) -> bool {
+    choices
+        .iter()
+        .any(|choice| extension.eq_ignore_ascii_case(choice))
+}
+
 /// Classify a path by extension, with a MIME fallback for unknown types.
 pub fn kind_for(path: &Path, is_dir: bool, metadata: &fs::Metadata) -> FileKind {
-    if is_dir {
-        return FileKind::Folder;
-    }
-
     let extension = path
         .extension()
         .and_then(|ext| ext.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+        .unwrap_or_default();
+    kind_for_extension(path, extension, is_dir, metadata)
+}
+
+fn kind_for_extension(
+    path: &Path,
+    extension: &str,
+    is_dir: bool,
+    metadata: &fs::Metadata,
+) -> FileKind {
+    if is_dir {
+        return FileKind::Folder;
+    }
 
     if crate::archive::detect(path).is_some() {
         return FileKind::Archive;
     }
 
-    if extension == "desktop" {
+    if extension.eq_ignore_ascii_case("desktop") {
         return FileKind::Desktop;
     }
 
-    if is_image_extension(&extension) {
+    if is_image_extension(extension) {
         return FileKind::Image;
     }
-    if matches!(
-        extension.as_str(),
-        "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "mpg" | "mpeg" | "ogv"
+    if extension_is(
+        extension,
+        &[
+            "mp4", "mkv", "webm", "mov", "avi", "m4v", "mpg", "mpeg", "ogv",
+        ],
     ) {
         return FileKind::Video;
     }
-    if matches!(
-        extension.as_str(),
-        "mp3" | "flac" | "ogg" | "oga" | "wav" | "m4a" | "opus" | "aac" | "wma" | "mid"
+    if extension_is(
+        extension,
+        &[
+            "mp3", "flac", "ogg", "oga", "wav", "m4a", "opus", "aac", "wma", "mid",
+        ],
     ) {
         return FileKind::Audio;
     }
-    if extension == "pdf" {
+    if extension.eq_ignore_ascii_case("pdf") {
         return FileKind::Pdf;
     }
-    if matches!(extension.as_str(), "xls" | "xlsx" | "ods" | "csv") {
+    if extension_is(extension, &["xls", "xlsx", "ods", "csv"]) {
         return FileKind::Spreadsheet;
     }
-    if matches!(extension.as_str(), "ppt" | "pptx" | "odp") {
+    if extension_is(extension, &["ppt", "pptx", "odp"]) {
         return FileKind::Presentation;
     }
-    if matches!(
-        extension.as_str(),
-        "doc" | "docx" | "odt" | "rtf" | "pages" | "epub"
-    ) {
+    if extension_is(extension, &["doc", "docx", "odt", "rtf", "pages", "epub"]) {
         return FileKind::Document;
     }
-    if matches!(
-        extension.as_str(),
-        "rs" | "py"
-            | "js"
-            | "mjs"
-            | "cjs"
-            | "ts"
-            | "tsx"
-            | "jsx"
-            | "c"
-            | "h"
-            | "cc"
-            | "cpp"
-            | "cxx"
-            | "hpp"
-            | "cs"
-            | "go"
-            | "java"
-            | "kt"
-            | "kts"
-            | "rb"
-            | "php"
-            | "sh"
-            | "bash"
-            | "zsh"
-            | "fish"
-            | "lua"
-            | "sql"
-            | "html"
-            | "htm"
-            | "css"
-            | "scss"
-            | "sass"
-            | "json"
-            | "yaml"
-            | "yml"
-            | "toml"
-            | "xml"
-            | "ini"
-            | "conf"
-            | "nix"
-            | "vue"
-            | "svelte"
-            | "swift"
-            | "dart"
-            | "zig"
-            | "ex"
-            | "exs"
-            | "erl"
-            | "hrl"
-            | "hs"
-            | "ml"
-            | "clj"
-            | "cljs"
-            | "vim"
+    if extension_is(
+        extension,
+        &[
+            "rs", "py", "js", "mjs", "cjs", "ts", "tsx", "jsx", "c", "h", "cc", "cpp", "cxx",
+            "hpp", "cs", "go", "java", "kt", "kts", "rb", "php", "sh", "bash", "zsh", "fish",
+            "lua", "sql", "html", "htm", "css", "scss", "sass", "json", "yaml", "yml", "toml",
+            "xml", "ini", "conf", "nix", "vue", "svelte", "swift", "dart", "zig", "ex", "exs",
+            "erl", "hrl", "hs", "ml", "clj", "cljs", "vim",
+        ],
     ) {
         return FileKind::Code;
     }
-    if matches!(
-        extension.as_str(),
-        "txt" | "md" | "markdown" | "rst" | "log" | "org" | "tex" | "adoc"
+    if extension_is(
+        extension,
+        &["txt", "md", "markdown", "rst", "log", "org", "tex", "adoc"],
     ) {
         return FileKind::Text;
     }
-    if matches!(extension.as_str(), "ttf" | "otf" | "woff" | "woff2") {
+    if extension_is(extension, &["ttf", "otf", "woff", "woff2"]) {
         return FileKind::Font;
     }
-    if matches!(extension.as_str(), "iso" | "img" | "dmg" | "vhd" | "vhdx") {
+    if extension_is(extension, &["iso", "img", "dmg", "vhd", "vhdx"]) {
         return FileKind::DiskImage;
     }
 
     // Windows programs run here via Wine (see `launch_executable`); they
     // need no +x bit, and must not fall through to the desktop opener,
     // which resolves `.exe` to an archiver on some systems.
-    if matches!(extension.as_str(), "exe" | "msi" | "bat" | "cmd" | "com") {
+    if extension_is(extension, &["exe", "msi", "bat", "cmd", "com"]) {
         return FileKind::Executable;
     }
 
@@ -372,7 +388,7 @@ pub fn kind_for(path: &Path, is_dir: bool, metadata: &fs::Metadata) -> FileKind 
         }
     }
 
-    if let Some(mime) = cached_mime(&extension, path) {
+    if let Some(mime) = cached_mime(extension, path) {
         if mime.starts_with("image/") {
             return FileKind::Image;
         }
@@ -391,33 +407,13 @@ pub fn kind_for(path: &Path, is_dir: bool, metadata: &fs::Metadata) -> FileKind 
 }
 
 pub fn is_image_extension(extension: &str) -> bool {
-    matches!(
+    extension_is(
         extension,
-        "png"
-            | "jpg"
-            | "jpeg"
-            | "jpe"
-            | "gif"
-            | "webp"
-            | "bmp"
-            | "tif"
-            | "tiff"
-            | "ico"
-            | "svg"
-            | "svgz"
-            | "avif"
-            | "heic"
-            | "heif"
-            | "qoi"
-            | "jxl"
-            | "exr"
-            | "hdr"
-            | "tga"
-            | "pnm"
-            | "ppm"
-            | "pgm"
-            | "pbm"
-            | "dds"
+        &[
+            "png", "jpg", "jpeg", "jpe", "gif", "webp", "bmp", "tif", "tiff", "ico", "svg", "svgz",
+            "avif", "heic", "heif", "qoi", "jxl", "exr", "hdr", "tga", "pnm", "ppm", "pgm", "pbm",
+            "dds",
+        ],
     )
 }
 
@@ -440,14 +436,104 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
-pub fn format_modified(time: Option<SystemTime>) -> String {
-    match time {
-        Some(time) => {
-            let datetime: DateTime<Local> = time.into();
-            datetime.format("%Y-%m-%d %H:%M").to_string()
-        }
-        None => "—".into(),
+/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
+/// algorithm). Callers validate month/day ranges first.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let mp = ((month + 9) % 12) as i64;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Inverse of [`days_from_civil`].
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+/// Seconds since the Unix epoch for a UTC civil date-time, with range
+/// validation (including month lengths and leap years).
+pub(crate) fn epoch_seconds_from_civil(
+    year: i64,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+) -> Option<i64> {
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 60 {
+        return None;
     }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return None,
+    };
+    if day == 0 || day > days_in_month {
+        return None;
+    }
+    Some(
+        days_from_civil(year, month, day) * 86_400
+            + hour as i64 * 3_600
+            + minute as i64 * 60
+            + second as i64,
+    )
+}
+
+pub fn format_modified(time: Option<SystemTime>) -> String {
+    let Some(time) = time else {
+        return "—".into();
+    };
+    let secs = match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(duration) => duration.as_secs().min(i64::MAX as u64) as i64,
+        Err(error) => -(error.duration().as_secs() as i64),
+    };
+    #[cfg(unix)]
+    {
+        let t = secs as libc::time_t;
+        // SAFETY: localtime_r writes into the caller-provided tm and
+        // returns null on failure (out-of-range time), handled below.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let result = unsafe { libc::localtime_r(&t, &mut tm) };
+        if !result.is_null() {
+            return format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min
+            );
+        }
+    }
+    // Fallback (non-unix, or localtime failure): UTC civil time.
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        rem / 3_600,
+        rem % 3_600 / 60
+    )
 }
 
 #[cfg(test)]
@@ -465,13 +551,30 @@ mod tests {
     }
 
     #[test]
+    fn civil_conversions_round_trip_and_validate() {
+        assert_eq!(epoch_seconds_from_civil(1970, 1, 1, 0, 0, 0), Some(0));
+        assert_eq!(
+            epoch_seconds_from_civil(2000, 1, 1, 0, 0, 0),
+            Some(946_684_800)
+        );
+        assert!(epoch_seconds_from_civil(2024, 2, 29, 12, 30, 15).is_some());
+        assert_eq!(epoch_seconds_from_civil(2023, 2, 29, 0, 0, 0), None);
+        assert_eq!(epoch_seconds_from_civil(2024, 13, 1, 0, 0, 0), None);
+        assert_eq!(epoch_seconds_from_civil(2024, 1, 1, 24, 0, 0), None);
+        for (year, month, day) in [(1970, 1, 1), (1999, 12, 31), (2024, 2, 29), (2100, 3, 1)] {
+            let secs = epoch_seconds_from_civil(year, month, day, 0, 0, 0).unwrap();
+            assert_eq!(civil_from_days(secs.div_euclid(86_400)), (year, month, day));
+        }
+    }
+
+    #[test]
     fn archive_extensions_win_over_image_mime() {
         assert!(is_image_extension("png"));
         assert!(!is_image_extension("zip"));
     }
 
     #[test]
-    fn desktop_files_use_their_declared_icon() {
+    fn desktop_files_use_generic_mdi_icon() {
         let dir = tempfile::tempdir().unwrap();
         let icon = dir.path().join("demo.svg");
         fs::write(&icon, b"<svg/>").unwrap();
@@ -494,8 +597,9 @@ mod tests {
             .find(|entry| entry.name == "demo.desktop")
             .unwrap();
         assert_eq!(entry.kind, FileKind::Desktop);
+        // Aperture uses only its curated MDI set: a `.desktop` file's
+        // declared `Icon=` is deliberately ignored for display.
         assert_eq!(entry.icon, "application");
-        assert_eq!(entry.custom_icon.as_deref(), Some(icon.as_path()));
     }
 
     #[test]
@@ -536,6 +640,6 @@ mod tests {
             .find(|entry| entry.name == "plain.desktop")
             .unwrap();
         assert_eq!(entry.kind, FileKind::Desktop);
-        assert_eq!(entry.custom_icon, None);
+        assert_eq!(entry.icon, "application");
     }
 }

@@ -33,10 +33,55 @@ impl Default for ListingOptions {
     }
 }
 
+/// Order-independent fingerprint of exactly what a listing renders.
+/// Accumulated per entry on the scanning worker, so change detection
+/// (cached-snapshot validation, watcher reloads) compares two of these
+/// instead of cloning whole listings across threads just to diff them.
+/// The combination is commutative, which is what makes streaming
+/// accumulation possible before the final sort.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ListingFingerprint {
+    sum: u64,
+    xor: u64,
+    count: u64,
+}
+
+impl ListingFingerprint {
+    pub fn add(&mut self, entry: &FileEntry) {
+        self.add_hash(entry.rendered_hash());
+    }
+
+    pub fn add_hash(&mut self, hash: u64) {
+        self.sum = self.sum.wrapping_add(hash);
+        self.xor ^= hash.rotate_left(23);
+        self.count += 1;
+    }
+
+    pub fn remove(&mut self, entry: &FileEntry) {
+        self.remove_hash(entry.rendered_hash());
+    }
+
+    pub fn remove_hash(&mut self, hash: u64) {
+        self.sum = self.sum.wrapping_sub(hash);
+        self.xor ^= hash.rotate_left(23);
+        self.count = self.count.saturating_sub(1);
+    }
+}
+
+pub fn fingerprint_of(entries: &[FileEntry]) -> ListingFingerprint {
+    let mut fingerprint = ListingFingerprint::default();
+    for entry in entries {
+        fingerprint.add(entry);
+    }
+    fingerprint
+}
+
 /// One streamed chunk from [`DirectoryScanner`].
 #[derive(Debug, Clone, Default)]
 pub struct ListingBatch {
     pub entries: Vec<FileEntry>,
+    /// Cumulative fingerprint over every entry yielded so far.
+    pub fingerprint: ListingFingerprint,
     /// Cumulative hidden-entry count, including hidden entries that were
     /// filtered out of `entries`.
     pub hidden_count: usize,
@@ -67,6 +112,7 @@ pub struct DirectoryScanner {
     is_home: bool,
     hidden_count: usize,
     total_size: u64,
+    fingerprint: ListingFingerprint,
     done: bool,
     skipped_errors: usize,
     /// (device, inode) of the directory at open time, so a directory
@@ -108,6 +154,7 @@ impl DirectoryScanner {
             is_home,
             hidden_count: 0,
             total_size: 0,
+            fingerprint: ListingFingerprint::default(),
             done: false,
             skipped_errors: 0,
             dir_identity: dir_identity_of(&metadata),
@@ -182,11 +229,13 @@ impl DirectoryScanner {
             if !entry.is_dir {
                 self.total_size = self.total_size.saturating_add(entry.size);
             }
+            self.fingerprint.add(&entry);
             entries.push(entry);
         }
 
         ListingBatch {
             entries,
+            fingerprint: self.fingerprint,
             hidden_count: self.hidden_count,
             total_size: self.total_size,
             done: self.done,
@@ -202,6 +251,8 @@ pub struct DirectoryListing {
     pub entries: Vec<FileEntry>,
     pub hidden_count: usize,
     pub total_size: u64,
+    /// Rendered-content fingerprint; see [`ListingFingerprint`].
+    pub fingerprint: ListingFingerprint,
 }
 
 impl DirectoryListing {
@@ -232,29 +283,69 @@ impl DirectoryListing {
 
 /// Recent listings shared by every browser controller in the process. There
 /// is only one files tab per window, so a small bounded cache is enough to
-/// make back/forward and revisits instant without holding old folders forever.
+/// make back/forward and revisits instant without holding old folders
+/// forever. The bound is in bytes as well as listings: 64 huge directories
+/// would otherwise dwarf the rest of the process's memory.
 pub struct RecentListings {
     entries: HashMap<String, DirectoryListing>,
     order: VecDeque<String>,
+    sizes: HashMap<String, usize>,
+    bytes: usize,
+}
+
+/// Byte budget for the whole recent-listings cache (and therefore for
+/// any single cached listing).
+pub const MAX_RECENT_LISTING_BYTES: usize = 64 * 1024 * 1024;
+
+/// Approximate heap cost of a set of entries. Used to bound the cache
+/// before paying for a clone.
+pub fn estimated_entries_bytes(entries: &[FileEntry]) -> usize {
+    let fixed = std::mem::size_of_val(entries);
+    let strings: usize = entries
+        .iter()
+        .map(|entry| {
+            entry.name.capacity() + entry.path.as_os_str().len() + entry.extension.capacity()
+        })
+        .sum();
+    fixed.saturating_add(strings)
 }
 
 impl RecentListings {
-    const CAPACITY: usize = 64;
+    const MAX_LISTINGS: usize = 64;
+    const MAX_LISTING_BYTES: usize = MAX_RECENT_LISTING_BYTES;
 
     pub fn get(&self, key: &str) -> Option<&DirectoryListing> {
         self.entries.get(key)
     }
 
+    fn listing_bytes(listing: &DirectoryListing) -> usize {
+        // Approximate heap cost; only used for cache eviction.
+        estimated_entries_bytes(&listing.entries)
+    }
+
     pub fn insert(&mut self, key: String, listing: DirectoryListing) {
-        if self.entries.remove(&key).is_none()
-            && self.entries.len() >= Self::CAPACITY
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.entries.remove(&oldest);
+        let bytes = Self::listing_bytes(&listing);
+        if bytes > Self::MAX_LISTING_BYTES {
+            return; // a single listing larger than the whole budget
+        }
+        if let Some(old) = self.sizes.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old);
         }
         self.order.retain(|item| item != &key);
         self.order.push_back(key.clone());
+        self.sizes.insert(key.clone(), bytes);
+        self.bytes += bytes;
         self.entries.insert(key, listing);
+
+        while self.order.len() > Self::MAX_LISTINGS || self.bytes > Self::MAX_LISTING_BYTES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+            if let Some(size) = self.sizes.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(size);
+            }
+        }
     }
 }
 
@@ -265,6 +356,8 @@ pub fn recent_listings() -> &'static Mutex<RecentListings> {
         Mutex::new(RecentListings {
             entries: HashMap::new(),
             order: VecDeque::new(),
+            sizes: HashMap::new(),
+            bytes: 0,
         })
     })
 }
@@ -342,7 +435,6 @@ pub fn same_listing(a: &[FileEntry], b: &[FileEntry]) -> bool {
             && left.icon == right.icon
             && left.description == right.description
             && left.hidden == right.hidden
-            && left.custom_icon == right.custom_icon
             && left.is_symlink == right.is_symlink
     })
 }
@@ -354,11 +446,12 @@ pub fn same_listing(a: &[FileEntry], b: &[FileEntry]) -> bool {
 /// stay responsive on slow volumes.
 pub fn read_directory(path: &Path, options: &ListingOptions) -> Result<DirectoryListing, FsError> {
     let mut scanner = DirectoryScanner::open(path, options)?;
-    let (entries, hidden_count, total_size) = {
+    let (entries, hidden_count, total_size, fingerprint) = {
         let mut entries = Vec::new();
         loop {
             let ListingBatch {
                 entries: batch,
+                fingerprint,
                 hidden_count,
                 total_size,
                 done,
@@ -366,7 +459,7 @@ pub fn read_directory(path: &Path, options: &ListingOptions) -> Result<Directory
             } = scanner.next_batch(512);
             entries.extend(batch);
             if done {
-                break (entries, hidden_count, total_size);
+                break (entries, hidden_count, total_size, fingerprint);
             }
         }
     };
@@ -379,6 +472,7 @@ pub fn read_directory(path: &Path, options: &ListingOptions) -> Result<Directory
         entries,
         hidden_count,
         total_size,
+        fingerprint,
     })
 }
 

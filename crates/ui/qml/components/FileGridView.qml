@@ -16,6 +16,27 @@ ListView {
     property bool editingNewFile: false
     property int currentIndex: -1
 
+    // View-level hover bubble (see HoverTip): one instance above all
+    // delegates (z), positioned from the hovered cell's label. A bubble
+    // inside each cell would paint below later sibling cells.
+    property var hoverTipOwner: null
+
+    function showHoverTip(owner, label, text) {
+        var p = label.mapToItem(root.contentItem, 0, 0);
+        hoverTip.text = text;
+        hoverTipOwner = owner;
+        hoverTip.x = p.x;
+        hoverTip.y = p.y - hoverTip.height - 4;
+        hoverTip.visible = true;
+    }
+
+    function hideHoverTip(owner) {
+        if (hoverTipOwner === owner) {
+            hoverTip.visible = false;
+            hoverTipOwner = null;
+        }
+    }
+
     // Rubber-band selection state (content coordinates).
     property var marqueeStart: null
     property var marqueeBase: []
@@ -224,9 +245,13 @@ ListView {
         spacing: 0
 
         Repeater {
+            // Clamp at 0: during navigation visibleCount drops to 0 while
+            // row delegates from the old listing are still alive, which
+            // would otherwise make this model negative (Qt warns
+            // "Model size of -N is less than 0").
             model: root.controller
-                ? Math.min(root.columnCount,
-                           root.controller.visibleCount - row.rowIndex * root.columnCount)
+                ? Math.max(0, Math.min(root.columnCount,
+                                       root.controller.visibleCount - row.rowIndex * root.columnCount))
                 : 0
 
             delegate: FileGridCell {
@@ -514,6 +539,12 @@ ListView {
             root.scrollRows(delta > 0 ? -1 : 1);
             event.accepted = true;
         }
+    }
+
+    HoverTip {
+        id: hoverTip
+        visible: false
+        z: 100
     }
 
     ScrollBar.vertical: ScrollBar {
