@@ -49,14 +49,26 @@
 - [ ] folder child counts, with a bounded fast pass and streamed `dataChanged`
 - [ ] packaging and portal integration
 
+## Performance budgets
+
+- Binary: hard cap 15 MiB, target at or below 10 MiB (currently ~9.7 MiB).
+- Idle memory: measure first, then target at or below 60 MiB RSS.
+- First paint of a cached or local folder: under 120 ms.
+- A 100k-entry directory: smooth scrolling at display refresh rate.
+- A watcher event for one changed file: no full model reset.
+
 ## Known issues / TODO
 
-- **Wheel row snapping is unreliable.** Both views move one row per notch and
-  animate to `ListView.Beginning`, but after a couple of notches the scroll
-  drops out of snapping. Replace the QML `NumberAnimation` approach with an
+- **Snap scroll is broken.** Both views move one row per notch and animate
+  to `ListView.Beginning`, but after a couple of notches the scroll drops
+  out of snapping. Replace the QML `NumberAnimation` approach with an
   event filter like Folio's `KineticScroll`: accumulate wheel deltas into a
   target row, ease `contentY` to that row, and keep accumulating while an
   animation is in flight.
+- **Notify when a long operation finishes.** If a copy, cut/move, or other
+  large operation has been running for more than 30 seconds, send a desktop
+  notification on completion (via `notify-send` or the notifications D-Bus
+  API) naming the operation and result.
 
 ## Explicit non-goals
 
