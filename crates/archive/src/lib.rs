@@ -4,10 +4,9 @@
 //! uses `7z` when installed and falls back to `unrar`; a missing tool produces
 //! [`ArchiveError::MissingTool`] so the UI can explain what to install.
 //!
-//! This crate is linked into the shipped binary for its
-//! `--archive-helper` child-process mode (see `helper`): the UI process
-//! itself never parses archives, it delegates here via a one-shot
-//! child of the same executable.
+//! The UI links this crate directly and runs listing/extraction on
+//! worker threads in-process (archive paths are untrusted regardless;
+//! see `path` for the validation rules every backend goes through).
 
 mod cache;
 mod detect;
@@ -20,8 +19,6 @@ mod sevenz;
 mod tar;
 mod time;
 mod zip;
-
-pub mod helper;
 
 pub use cache::{cached_entry_sources, extract_temporary};
 pub use detect::{detect, is_archive, list};

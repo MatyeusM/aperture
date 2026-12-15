@@ -114,8 +114,7 @@ pub fn archive_destination(sources: &[PathBuf]) -> Result<PathBuf, FsError> {
 }
 
 /// Zip `sources` into a new archive beside them and return its path.
-/// Only available in builds with native archive backends (the helper
-/// process); the UI routes creation through the helper instead.
+/// Runs in-process on a worker thread via `aperture-archive`.
 pub fn create_archive(sources: &[PathBuf]) -> Result<PathBuf, FsError> {
     let destination = archive_destination(sources)?;
     crate::archive::create_archive(sources, &destination)

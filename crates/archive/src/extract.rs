@@ -94,9 +94,8 @@ pub fn extraction_destination(archive: &Path, password: Option<&str>) -> PathBuf
     }
 }
 
-/// [`extraction_destination`] from an already-fetched listing (the UI
-/// computes it from the helper-process listing without re-reading the
-/// archive header in-process).
+/// [`extraction_destination`] from an already-fetched listing, so the
+/// UI need not re-read the archive header to compute it.
 pub fn extraction_destination_from_entries(archive: &Path, entries: &[ArchiveEntry]) -> PathBuf {
     let parent = archive
         .parent()

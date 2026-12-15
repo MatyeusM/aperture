@@ -46,7 +46,7 @@ fn cache_marker(directory: &Path) -> PathBuf {
 }
 
 /// An exclusive advisory lock on a file inside the cache directory.
-/// File locks (not in-process mutexes) so concurrent helper processes
+/// File locks (not in-process mutexes) so concurrent processes
 /// extracting the same archive cannot interleave writes either.
 struct FileLock {
     file: fs::File,
