@@ -12,6 +12,20 @@ Rectangle {
     height: 38
     color: Theme.background
 
+    // The accent rule the tabs sit on. Always laid out (a 1 px overlay
+    // inside the fixed title-bar height, so showing it never shifts
+    // the layout below) but transparent while the browser is the only
+    // tab: it appears with the first viewer tab. The active tab's
+    // bulge masks out its segment as it slides between tabs
+    // (see TabStrip).
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 1
+        color: TabsModel.hasViewers ? Theme.accent : "transparent"
+    }
+
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: Theme.spaceMd
@@ -37,6 +51,9 @@ Rectangle {
             visible: TabsModel.hasViewers
             Layout.fillWidth: true
             Layout.maximumWidth: 600
+            // Bottom-aligned so the tabs' bottom edge meets the rule
+            // above instead of floating in the bar's vertical centre.
+            Layout.alignment: Qt.AlignBottom
         }
 
         Item { Layout.fillWidth: true }

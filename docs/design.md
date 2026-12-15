@@ -51,7 +51,12 @@ muted blue-grey text, and a neon cyan primary. The local checkout lives in
 Viewer tabs replace the browser toolbar and sidebar with their own toolbar and
 content; the title bar stays put. The tab strip is hidden while the browser is
 the only tab, so a plain browsing session has no tab chrome. It appears when
-the first archive or image tab opens. The window is frameless with a custom
+the first archive or image tab opens. The tabs sit on a 1 px accent bottom
+rule that is always laid out but transparent until then, so its appearance
+never shifts the layout. The active tab is outlined in accent on the top,
+left, and right (open at the bottom over the rule) with accent text; that
+outline slides to the newly active tab when selection changes. Inactive tabs
+are muted and rise to a raised surface with full-strength text on hover. The window is frameless with a custom
 title bar on stacking desktops, and borderless under tiling compositors.
 Window controls appear only when the desktop expects them. Resize handles
 appear only when the window is not tiled.
