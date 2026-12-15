@@ -24,17 +24,29 @@ fn main() {
     entries.sort();
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("out dir"));
-    let mut code = String::from(
-        "pub fn svg_for(name: &str) -> Option<&'static str> {\n    Some(match name {\n",
-    );
-    for (name, path) in &entries {
-        code.push_str(&format!(
-            "        {:?} => include_str!({:?}),\n",
-            name,
-            path.display().to_string()
-        ));
-    }
-    code.push_str("        _ => return None,\n    })\n}\n\npub const ICON_NAMES: &[&str] = &[");
+    // Fresh clones have no fetched icons yet (the directories are
+    // git-ignored): emit a match-free stub so the crate still
+    // compiles warning-free, instead of a one-arm match whose only
+    // arm diverges (`return None`), which clippy rejects.
+    let mut code = if entries.is_empty() {
+        String::from(
+            "pub fn svg_for(name: &str) -> Option<&'static str> {\n    let _ = name;\n    None\n}\n\npub const ICON_NAMES: &[&str] = &[",
+        )
+    } else {
+        let mut code = String::from(
+            "pub fn svg_for(name: &str) -> Option<&'static str> {\n    match name {\n",
+        );
+        for (name, path) in &entries {
+            code.push_str(&format!(
+                "        {:?} => Some(include_str!({:?})),\n",
+                name,
+                path.display().to_string()
+            ));
+        }
+        code.push_str("        _ => None,\n    }\n}");
+        code.push_str("\n\npub const ICON_NAMES: &[&str] = &[");
+        code
+    };
     for (name, _) in &entries {
         code.push_str(&format!("{:?},", name));
     }

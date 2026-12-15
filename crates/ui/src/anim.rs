@@ -208,7 +208,10 @@ mod tests {
         let mid = a.value();
         assert!(mid > 80.0 && mid < 95.0, "mid={mid}");
         a.set_target(0.0, Duration::from_millis(200));
-        assert!(a.value() < mid, "retarget should head back down");
+        // Backdate again so the assertion does not hinge on
+        // microsecond-scale scheduling between the calls above.
+        a.start = Instant::now() - Duration::from_millis(100);
+        assert!(a.value() < mid - 10.0, "retarget should head back down");
         assert!(!a.settled());
     }
 

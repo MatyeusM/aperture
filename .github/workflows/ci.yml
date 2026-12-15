@@ -19,6 +19,12 @@ jobs:
       # Reads rust-toolchain.toml (stable + rustfmt + clippy).
       - uses: dtolnay/rust-toolchain@stable
 
+      # The build embeds the curated icons, which are generated and
+      # git-ignored: mirror the README's first-build step so CI
+      # compiles the same icon table a fresh clone builds.
+      - name: Fetch curated icons
+        run: python3 scripts/fetch-assets.py
+
       - name: File-size rule (max 300 lines of code per Rust file)
         run: python3 scripts/check-file-lines.py
 
