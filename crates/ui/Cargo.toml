@@ -17,12 +17,10 @@ eframe = { version = "0.38", default-features = false, features = [
     "clipboard",
     "glow",
     "wayland",
-    "x11",
 ] }
-# Direct winit dep (same version eframe uses) so run() can force the
-# X11 backend via EventLoopBuilderExtX11 — winit 0.30 delivers no
-# file drops on Wayland, but Xwayland does (photocraft does the same).
-winit = { version = "=0.30.13", default-features = false, features = ["wayland", "x11"] }
+# Direct winit dep (patched locally via [patch.crates-io] in the
+# workspace root) for `winit::start_drag_files` outgoing drags.
+winit = { version = "=0.30.13", default-features = false, features = ["wayland"] }
 # MDI glyphs are plain path SVGs; no text/raster-image support needed.
 resvg = { version = "0.51", default-features = false }
 # Image viewer decoding (plus future thumbnails).

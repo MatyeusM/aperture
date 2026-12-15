@@ -29,3 +29,12 @@ opt-level = 2
 lto = "thin"
 codegen-units = 16
 strip = true
+
+# Local workaround until eframe moves to winit 0.31: vendored winit
+# 0.30.13 + the Wayland drag-and-drop backport from
+# FairyHmm/winit 96547a07cb946e19b1ad56007dafa0a890f38cf2
+# (emilk/egui#8805). Provides incoming drops and outgoing
+# `winit::start_drag_files` on native Wayland. Drop this patch
+# when upstream winit/eframe ships it.
+[patch.crates-io]
+winit = { path = "patches/winit" }
