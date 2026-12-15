@@ -11,7 +11,7 @@ $XDG_CONFIG_HOME/aperture/theme.toml
 
 The file is optional. Missing keys and missing palettes fall back to the
 built-in theme, so a small file can change only the accent color. The app never
-executes QML, CSS, or scripts from this file; it only reads tokens.
+executes code from this file; it only reads tokens.
 
 The built-in palette follows
 [zerodyne-shell](https://github.com/MatyeusM/zerodyne-shell): near-black layered
