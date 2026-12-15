@@ -3,7 +3,7 @@
 //! in tab content. Text editors and dialogs own the keyboard while
 //! open.
 
-use eframe::egui::{Context, Key, ViewportCommand};
+use eframe::egui::{Context, Event, Key, ViewportCommand};
 
 use aperture_core::settings::ViewMode;
 
@@ -115,15 +115,26 @@ impl ApertureApp {
             self.select_all();
             return;
         }
-        if ctrl && pressed(Key::C) {
+        // egui-winit translates Ctrl+X/C/V into clipboard events
+        // (eframe's `clipboard_shortcuts`, on by default) and never
+        // delivers the Key events, because egui `TextEdit`s listen
+        // for those events. This point is only reached when no text
+        // editor/dialog owns the keyboard, so clipboard events here
+        // mean the file-selection shortcuts. The Key checks stay for
+        // platforms/configs where translation is off.
+        let clipboard_event = |test: fn(&Event) -> bool| ctx.input(|i| i.events.iter().any(test));
+        let copy = (ctrl && pressed(Key::C)) || clipboard_event(|e| matches!(e, Event::Copy));
+        let cut = (ctrl && pressed(Key::X)) || clipboard_event(|e| matches!(e, Event::Cut));
+        let paste = (ctrl && pressed(Key::V)) || clipboard_event(|e| matches!(e, Event::Paste(_)));
+        if copy {
             self.copy_selection(false, ctx);
             return;
         }
-        if ctrl && pressed(Key::X) {
+        if cut {
             self.copy_selection(true, ctx);
             return;
         }
-        if ctrl && pressed(Key::V) {
+        if paste {
             self.paste();
             return;
         }

@@ -128,8 +128,17 @@ impl ApertureApp {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
+        let count = paths.len();
         self.clipboard = paths;
         self.clipboard_cut = cut;
+        self.toast = Some(crate::state::Toast::show(
+            if cut {
+                format!("{count} item(s) cut — paste to move")
+            } else {
+                format!("{count} item(s) copied")
+            },
+            false,
+        ));
     }
 
     pub fn paste(&mut self) {
