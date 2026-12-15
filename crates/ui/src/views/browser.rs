@@ -22,6 +22,11 @@ use crate::views::statusbar::STATUS_H;
 use crate::views::toolbar::TOOLBAR_H;
 use crate::views::{child, paint_text};
 
+/// Width reserved for the scrollbar when content overflows: the
+/// drawable area shrinks by this much so the scrollbar never
+/// paints over selection markers at the right edge.
+const SCROLLBAR_W: f32 = 4.0;
+
 impl ApertureApp {
     pub fn paint_browser(&mut self, ui: &mut eframe::egui::Ui, rect: Rect, dt: Duration) -> bool {
         let p = self.tokens.palette;
@@ -324,8 +329,10 @@ impl ApertureApp {
         }
         let p = self.tokens.palette;
         let painter = ui.painter();
-        let track =
-            Rect::from_min_size(pos2(rect.max.x - 4.0, rect.min.y), vec2(4.0, rect.height()));
+        let track = Rect::from_min_size(
+            pos2(rect.max.x - SCROLLBAR_W, rect.min.y),
+            vec2(SCROLLBAR_W, rect.height()),
+        );
         let thumb_h = (rect.height() * rect.height() / content_h).clamp(24.0, rect.height());
         let max_px = content_h - rect.height();
         let frac = if max_px > 0.0 {
@@ -336,7 +343,7 @@ impl ApertureApp {
         let thumb_y = rect.min.y + frac * (rect.height() - thumb_h);
         shapes::fill_rect(
             painter,
-            Rect::from_min_size(pos2(track.min.x, thumb_y), vec2(4.0, thumb_h)),
+            Rect::from_min_size(pos2(track.min.x, thumb_y), vec2(SCROLLBAR_W, thumb_h)),
             p.border,
         );
         let resp = ui.interact(track, Id::unique("scrollbar"), Sense::click_and_drag());
@@ -350,17 +357,21 @@ impl ApertureApp {
         false
     }
 
-    fn paint_list(&mut self, ui: &mut eframe::egui::Ui, rect: Rect, dt: Duration) -> bool {
+    fn paint_list(&mut self, ui: &mut eframe::egui::Ui, mut rect: Rect, dt: Duration) -> bool {
         let row_h = self.tokens.row_height;
         let count = self.visible_count();
         let content_h = count as f32 * row_h;
+        let full_rect = rect;
+        if content_h > rect.height() + 0.5 {
+            rect = Rect::from_min_max(rect.min, pos2(rect.max.x - SCROLLBAR_W, rect.max.y));
+        }
         self.view_params = Some(ViewParams {
             rect,
             list_row_h: row_h,
             grid_row_h: self.grid_row_h(),
             grid_cols: self.grid_cols(rect.width()),
         });
-        let mut unsettled = self.handle_wheel(ui, rect, row_h, content_h);
+        let mut unsettled = self.handle_wheel(ui, full_rect, row_h, content_h);
         let child_ui = child(ui, rect);
         // Clip to the content rect: partially-scrolled rows at the
         // edges must not paint over the toolbar/status bar.
@@ -609,28 +620,37 @@ impl ApertureApp {
             );
         }
 
-        unsettled |= self.paint_scrollbar(ui, rect, content_h, row_h);
+        unsettled |= self.paint_scrollbar(ui, full_rect, content_h, row_h);
         unsettled
     }
 
-    fn paint_grid(&mut self, ui: &mut eframe::egui::Ui, rect: Rect, dt: Duration) -> bool {
-        let cols = self.grid_cols(rect.width());
+    fn paint_grid(&mut self, ui: &mut eframe::egui::Ui, mut rect: Rect, dt: Duration) -> bool {
         let row_h = self.grid_row_h();
+        let count = self.visible_count();
+        let mut cols = self.grid_cols(rect.width());
+        let mut rows = count.div_ceil(cols.max(1));
+        let mut content_h = rows as f32 * row_h;
+        let full_rect = rect;
+        if content_h > rect.height() + 0.5 {
+            // Reserve the scrollbar strip: columns recompute against
+            // the reduced width so cells never slide under it.
+            rect = Rect::from_min_max(rect.min, pos2(rect.max.x - SCROLLBAR_W, rect.max.y));
+            cols = self.grid_cols(rect.width());
+            rows = count.div_ceil(cols.max(1));
+            content_h = rows as f32 * row_h;
+        }
         let cell_w = if cols > 0 {
             rect.width() / cols as f32
         } else {
             rect.width()
         };
-        let count = self.visible_count();
-        let rows = count.div_ceil(cols.max(1));
-        let content_h = rows as f32 * row_h;
         self.view_params = Some(ViewParams {
             rect,
             list_row_h: self.tokens.row_height,
             grid_row_h: row_h,
             grid_cols: cols,
         });
-        let mut unsettled = self.handle_wheel(ui, rect, row_h, content_h);
+        let mut unsettled = self.handle_wheel(ui, full_rect, row_h, content_h);
         let child_ui = child(ui, rect);
         // Clip to the content rect: partially-scrolled rows at the
         // edges must not paint over the toolbar/status bar.
@@ -917,7 +937,7 @@ impl ApertureApp {
             );
         }
 
-        unsettled |= self.paint_scrollbar(ui, rect, content_h, row_h);
+        unsettled |= self.paint_scrollbar(ui, full_rect, content_h, row_h);
         unsettled
     }
 
