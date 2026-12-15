@@ -55,8 +55,10 @@ pub fn spawn_preview_image(tx: Sender<TaskEvent>, path: PathBuf) {
 
 /// Stream a looping video preview via ffmpeg (`-re` realtime input,
 /// 15 fps, 480 px wide raw RGBA frames). Runs until `cancel` is set
-/// or the pipe closes. ffprobe supplies the aspect so frames are
-/// not letterboxed to a square.
+/// or the pipe closes; ffmpeg is then killed and reaped, by the
+/// reader thread or by a watchdog thread if the reader is blocked
+/// mid-frame. ffprobe supplies the aspect so frames are not
+/// letterboxed to a square.
 pub fn spawn_preview_video(
     tx: Sender<TaskEvent>,
     path: PathBuf,
@@ -65,6 +67,8 @@ pub fn spawn_preview_video(
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
     std::thread::spawn(move || {
         let Some((out_w, out_h)) = probe_video_dims(&path) else {
             return;
@@ -92,6 +96,31 @@ pub fn spawn_preview_video(
         let Some(mut stdout) = child.stdout.take() else {
             return;
         };
+        // Watchdog: the reader loop checks `cancel` between frames,
+        // but a stalled ffmpeg would leave it blocked in read_exact
+        // forever and the kill below unreachable. The watchdog
+        // kills the child as soon as cancel is set (which also
+        // unblocks the reader with EOF); it exits by itself when
+        // the child ends on its own. The reader reaps via wait().
+        let shared = Arc::new(Mutex::new(child));
+        let watchdog_child = Arc::clone(&shared);
+        let watchdog_cancel = Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            while !watchdog_cancel.load(Ordering::Relaxed) {
+                let ended = watchdog_child
+                    .lock()
+                    .ok()
+                    .and_then(|mut child| child.try_wait().ok().flatten())
+                    .is_some();
+                if ended {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if let Ok(mut child) = watchdog_child.lock() {
+                let _ = child.kill();
+            }
+        });
         let frame_size = (out_w * out_h * 4) as usize;
         let mut frame = vec![0u8; frame_size];
         while !cancel.load(Ordering::Relaxed) {
@@ -110,8 +139,10 @@ pub fn spawn_preview_video(
                 Err(_) => break,
             }
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        if let Ok(mut child) = shared.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     });
 }
 
