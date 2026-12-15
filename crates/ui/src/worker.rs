@@ -82,6 +82,20 @@ pub enum TaskEvent {
         is_executable: bool,
         is_desktop: bool,
     },
+    /// Hover-preview image decoded (downscaled).
+    PreviewLoaded {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    /// One video preview frame (480 px wide, realtime ffmpeg stream).
+    PreviewFrame {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
     /// A new top-level window appeared after a launch (or the
     /// watcher timed out): the busy-cursor opening state for `path`
     /// can clear.
@@ -328,15 +342,124 @@ pub fn spawn_image_load(tx: Sender<TaskEvent>, path: PathBuf) {
 }
 
 fn load_image_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    load_image_rgba_max(path, 2048)
+}
+
+fn load_image_rgba_max(path: &Path, max_dim: u32) -> Option<(u32, u32, Vec<u8>)> {
     let image = image::ImageReader::open(path).ok()?.decode().ok()?;
-    let image = if image.width().max(image.height()) > 2048 {
-        image.thumbnail(2048, 2048)
+    let image = if image.width().max(image.height()) > max_dim {
+        image.thumbnail(max_dim, max_dim)
     } else {
         image
     };
     let rgba = image.to_rgba8();
     let (w, h) = (rgba.width(), rgba.height());
     Some((w, h, rgba.into_raw()))
+}
+
+/// Decode a downscaled still image for the hover preview.
+pub fn spawn_preview_image(tx: Sender<TaskEvent>, path: PathBuf) {
+    std::thread::spawn(move || {
+        if let Some((width, height, rgba)) = load_image_rgba_max(&path, 640) {
+            let _ = tx.send(TaskEvent::PreviewLoaded {
+                path,
+                width,
+                height,
+                rgba,
+            });
+        }
+    });
+}
+
+/// Stream a looping video preview via ffmpeg (`-re` realtime input,
+/// 15 fps, 480 px wide raw RGBA frames). Runs until `cancel` is set
+/// or the pipe closes. ffprobe supplies the aspect so frames are
+/// not letterboxed to a square.
+pub fn spawn_preview_video(
+    tx: Sender<TaskEvent>,
+    path: PathBuf,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::Ordering;
+    std::thread::spawn(move || {
+        let Some((out_w, out_h)) = probe_video_dims(&path) else {
+            return;
+        };
+        let filter = format!("scale={out_w}:{out_h},fps=15");
+        let mut child = match Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-re",
+                "-stream_loop",
+                "-1",
+                "-i",
+            ])
+            .arg(&path)
+            .args(["-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(_) => return,
+        };
+        let Some(mut stdout) = child.stdout.take() else {
+            return;
+        };
+        let frame_size = (out_w * out_h * 4) as usize;
+        let mut frame = vec![0u8; frame_size];
+        while !cancel.load(Ordering::Relaxed) {
+            match stdout.read_exact(&mut frame) {
+                Ok(()) => {
+                    let event = TaskEvent::PreviewFrame {
+                        path: path.clone(),
+                        width: out_w,
+                        height: out_h,
+                        rgba: frame.clone(),
+                    };
+                    if tx.send(event).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    });
+}
+
+/// Output size for preview frames: ≤480 px wide, aspect preserved,
+/// even dimensions (rawvideo/ffmpeg scale requirement).
+fn probe_video_dims(path: &Path) -> Option<(u32, u32)> {
+    let output = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut parts = text.trim().split(',');
+    let width: u32 = parts.next()?.trim().parse().ok()?;
+    let height: u32 = parts.next()?.trim().parse().ok()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let out_w = width.min(480);
+    let out_h = ((out_w as f64 * height as f64 / width as f64) / 2.0).round() * 2.0;
+    Some((out_w, (out_h as u32).max(2)))
 }
 
 pub fn spawn_archive_load(tx: Sender<TaskEvent>, path: PathBuf) {

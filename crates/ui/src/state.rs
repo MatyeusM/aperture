@@ -397,6 +397,18 @@ pub struct OpeningState {
     pub started: Instant,
 }
 
+/// Large hover preview for an image/video entry (shown after a
+/// 2 s dwell, beside the cell). Video previews stream frames from
+/// an ffmpeg subprocess until `cancel` is set.
+pub struct HoverPreview {
+    pub path: PathBuf,
+    pub rect: eframe::egui::Rect,
+    pub texture: Option<eframe::egui::TextureHandle>,
+    pub size: (u32, u32),
+    pub loading: bool,
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
 /// A popup menu anchored at a screen position.
 #[derive(Debug, Clone)]
 pub struct Popup {

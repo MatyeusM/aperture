@@ -12,6 +12,7 @@ use eframe::egui::{
     pos2, vec2,
 };
 
+use aperture_core::entry::FileKind;
 use aperture_core::settings::ViewMode;
 
 use crate::app::{ApertureApp, Marquee, ViewParams};
@@ -123,6 +124,47 @@ impl ApertureApp {
             );
         }
         unsettled |= self.paint_statusbar(ui, status_rect, dt);
+        // Hover preview above everything in the browser page:
+        // accent frame, image/video fitted inside, click-through.
+        if let Some(preview) = &self.preview {
+            let painter = ui.painter();
+            shapes::chamfer(
+                painter,
+                preview.rect,
+                shapes::Cuts::NONE,
+                p.surface_raised,
+                2.0,
+                p.accent,
+            );
+            match &preview.texture {
+                Some(texture) if preview.size.0 > 0 && preview.size.1 > 0 => {
+                    let inner = preview.rect.shrink(6.0);
+                    let aspect = preview.size.0 as f32 / preview.size.1 as f32;
+                    let (w, h) = if inner.width() / inner.height() > aspect {
+                        (inner.height() * aspect, inner.height())
+                    } else {
+                        (inner.width(), inner.width() / aspect)
+                    };
+                    let fit = Rect::from_center_size(inner.center(), vec2(w, h));
+                    painter.image(
+                        texture.id(),
+                        fit,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                _ => {
+                    paint_text(
+                        painter,
+                        preview.rect.center(),
+                        Align2::CENTER_CENTER,
+                        "Loading preview…",
+                        &font(FONT_BASE, F_MEDIUM),
+                        p.text_muted,
+                    );
+                }
+            }
+        }
         unsettled
     }
 
@@ -409,6 +451,7 @@ impl ApertureApp {
         let caret = self.selection.caret;
         let mut start_external = false;
         let window_rect = ui.max_rect();
+        let mut hovered_entry: Option<(PathBuf, Rect, FileKind)> = None;
         for vi in first..(first + visible_rows).min(count) {
             let Some(ei) = self.entry_at_visible(vi) else {
                 break;
@@ -426,6 +469,9 @@ impl ApertureApp {
             let pointer = ui.ctx().input(|i| i.pointer.latest_pos());
             let hovered = pointer.is_some_and(|pos| clipped.contains(pos));
             let editing_this = matches!(&self.edit, Some(edit) if matches!(&edit.kind, EditKind::Rename(p) if p == &self.listing.path_at(ei)));
+            if hovered && !editing_this {
+                hovered_entry = Some((self.listing.path_at(ei), row, entry.kind));
+            }
             let (f, u) = self.hovers.step(
                 &format!("row:{}", self.listing.path_at(ei).display()),
                 hovered && !selected && !editing_this,
@@ -589,6 +635,7 @@ impl ApertureApp {
             }
         }
 
+        self.update_hover_preview(ui.max_rect(), hovered_entry);
         if start_external {
             self.start_external_drag();
         }
@@ -718,6 +765,7 @@ impl ApertureApp {
         let caret = self.selection.caret;
         let mut start_external = false;
         let window_rect = ui.max_rect();
+        let mut hovered_entry: Option<(PathBuf, Rect, FileKind)> = None;
         for row_i in first_row..(first_row + visible_rows).min(rows) {
             for col in 0..cols {
                 let vi = row_i * cols + col;
@@ -745,6 +793,9 @@ impl ApertureApp {
                 let pointer = ui.ctx().input(|i| i.pointer.latest_pos());
                 let hovered = pointer.is_some_and(|pos| clipped.contains(pos));
                 let editing_this = matches!(&self.edit, Some(edit) if matches!(&edit.kind, EditKind::Rename(p) if p == &self.listing.path_at(ei)));
+                if hovered && !editing_this {
+                    hovered_entry = Some((self.listing.path_at(ei), cell, entry.kind));
+                }
                 let (f, u) = self.hovers.step(
                     &format!("cell:{}", self.listing.path_at(ei).display()),
                     hovered && !selected && !is_caret && !editing_this,
@@ -906,6 +957,7 @@ impl ApertureApp {
             }
         }
 
+        self.update_hover_preview(ui.max_rect(), hovered_entry);
         if start_external {
             self.start_external_drag();
         }

@@ -77,8 +77,9 @@ Known gaps vs the former Qt build:
   dropping back into Aperture copies rather than moves; in-app
   egui drags still move between folders.
 - Frameless resize handles (tiling-WM use is unaffected).
-- Hover image previews and full-name hover bubbles (only native
-  tooltips on truncated names).
+- Full-name hover bubbles (only native tooltips on truncated
+  names). Image/video hover previews exist (2 s dwell; video via
+  an ffmpeg frame stream, not libmpv).
 - Archive parsing runs in-process on a worker thread; the former
   build isolated it in the `--archive-helper` process.
 - Watcher reloads replace the listing (fingerprint-final) instead
