@@ -378,6 +378,25 @@ pub struct InlineEdit {
     pub focus_requested: bool,
 }
 
+/// An in-progress drag of the current selection (list/grid views).
+/// `current` follows the pointer; `copy` was Ctrl at drag start.
+#[derive(Debug, Clone)]
+pub struct DragState {
+    pub paths: Vec<PathBuf>,
+    pub current: eframe::egui::Pos2,
+    pub copy: bool,
+    pub label: String,
+    pub icon: String,
+}
+
+/// A launch whose window has not appeared yet: drives the busy
+/// cursor and guards against re-activating the same path.
+#[derive(Debug, Clone)]
+pub struct OpeningState {
+    pub path: PathBuf,
+    pub started: Instant,
+}
+
 /// A popup menu anchored at a screen position.
 #[derive(Debug, Clone)]
 pub struct Popup {

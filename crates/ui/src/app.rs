@@ -58,6 +58,8 @@ pub struct ApertureApp {
     pub active_tab: usize,
 
     pub selection: Selection,
+    pub drag: Option<crate::state::DragState>,
+    pub opening: Option<crate::state::OpeningState>,
     pub scroll: Scroll,
     pub view_params: Option<ViewParams>,
     /// Screen rect of the caret row/cell from the last paint (context
@@ -170,6 +172,8 @@ impl ApertureApp {
             tabs: vec![Tab::browser()],
             active_tab: 0,
             selection: Selection::default(),
+            drag: None,
+            opening: None,
             scroll: Scroll::new(),
             view_params: None,
             caret_rect: None,
@@ -508,19 +512,55 @@ impl ApertureApp {
         self.open_classified(path, self.kind_at_visible(vi).unwrap_or(FileKind::Other));
     }
 
+    /// Mark `path` as opening: busy cursor until its window appears
+    /// (worker watcher) or a timeout clears it. Re-activating the
+    /// same path while opening is ignored, so a double-click during
+    /// a slow launch (Chromium PDF hand-off) can't double-launch.
+    pub fn begin_opening(&mut self, path: PathBuf) {
+        if self
+            .opening
+            .as_ref()
+            .is_some_and(|opening| opening.path == path)
+        {
+            return;
+        }
+        self.opening = Some(crate::state::OpeningState {
+            path: path.clone(),
+            started: Instant::now(),
+        });
+        worker::spawn_open_watcher(self.task_tx.clone(), path);
+    }
+
     pub fn open_classified(&mut self, path: PathBuf, kind: FileKind) {
         match kind {
             FileKind::Folder => self.navigate(path),
             FileKind::Image => self.open_image_tab(path),
             FileKind::Archive => self.open_archive_tab(path),
             FileKind::Desktop | FileKind::Executable => {
+                if self
+                    .opening
+                    .as_ref()
+                    .is_some_and(|opening| opening.path == path)
+                {
+                    return;
+                }
                 self.spawn_launch(path.clone(), kind);
             }
-            _ => self.spawn_external(path),
+            _ => {
+                if self
+                    .opening
+                    .as_ref()
+                    .is_some_and(|opening| opening.path == path)
+                {
+                    return;
+                }
+                self.spawn_external(path);
+            }
         }
     }
 
     fn spawn_launch(&mut self, path: PathBuf, kind: FileKind) {
+        self.begin_opening(path.clone());
         let tx = self.task_tx.clone();
         self.op_pending = Some("Opening…".into());
         worker::spawn_op(tx, "", false, move || {
@@ -534,6 +574,7 @@ impl ApertureApp {
     }
 
     fn spawn_external(&mut self, path: PathBuf) {
+        self.begin_opening(path.clone());
         let tx = self.task_tx.clone();
         worker::spawn_op(tx, "", false, move || {
             aperture_core::ops::open_external(&path)
@@ -835,6 +876,7 @@ impl ApertureApp {
                 self.toast = Some(Toast::show("Path copied", false));
             }
             MenuAction::OpenTerminal(path) => {
+                self.begin_opening(path.clone());
                 let tx = self.task_tx.clone();
                 worker::spawn_op(tx, "", false, move || {
                     aperture_core::ops::open_terminal(&path)
@@ -843,6 +885,7 @@ impl ApertureApp {
                 });
             }
             MenuAction::OpenNewWindow(path) => {
+                self.begin_opening(path.clone());
                 let tx = self.task_tx.clone();
                 worker::spawn_op(tx, "", false, move || {
                     aperture_core::ops::open_in_new_instance(&path)
@@ -1162,6 +1205,15 @@ impl ApertureApp {
                         self.viewer_loading = false;
                     }
                 }
+                TaskEvent::WindowOpened { path } => {
+                    if self
+                        .opening
+                        .as_ref()
+                        .is_some_and(|opening| opening.path == path)
+                    {
+                        self.opening = None;
+                    }
+                }
                 TaskEvent::ImageInfo { .. } => {}
                 TaskEvent::ArchiveLoaded { path, info, error } => {
                     if matches!(&self.active_tab().kind, TabKind::Archive(p) if p == &path) {
@@ -1203,6 +1255,15 @@ impl ApertureApp {
             && Instant::now() >= toast.expires
         {
             self.toast = None;
+        }
+        // Safety timeout: the watcher also reports after ~4 s, but
+        // never leave the busy cursor stuck.
+        if self
+            .opening
+            .as_ref()
+            .is_some_and(|opening| opening.started.elapsed() > std::time::Duration::from_secs(5))
+        {
+            self.opening = None;
         }
     }
 

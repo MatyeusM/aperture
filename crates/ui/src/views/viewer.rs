@@ -303,6 +303,7 @@ impl ApertureApp {
             return;
         }
         let entry_path = entry.path.clone();
+        self.begin_opening(archive_path.clone());
         self.spawn_op("Opening…", false, move || {
             let extracted =
                 aperture_core::archive::extract_temporary(&archive_path, &entry_path, None)

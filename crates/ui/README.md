@@ -63,13 +63,19 @@ waiting-for-drive states, inline rename/new folder/new file,
 context menus, confirm/text/properties/shortcuts dialogs, toasts,
 image viewer tab (fit/zoom/pan/prev-next), archive tab
 (browse/extract/open), keyboard map from `docs/design.md`,
-hidden-file toggle, sorting, theme switching, folder item counts.
+hidden-file toggle, sorting, theme switching, folder item counts,
+in-app drag-and-drop (move/copy between folders, folder drop
+targets, drag ghost), busy cursor while a launched window is
+pending.
 
 Known gaps vs the former Qt build:
 
-- **Drag-out to other applications** (Wayland data-device from
-  egui/winit is the open question) and drop targets; internal
-  marquee selection exists, file drags do not.
+- **Drag-out to other applications.** winit/eframe expose no
+  outgoing Wayland data drag (no reachable wl_display/seat serial
+  from an egui frame; a separate sctk client cannot mint the press
+  serial for eframe's surface). Releasing an in-app drag outside
+  the window falls back to copying `text/uri-list` paths to the
+  clipboard. In-app drags (move/copy between folders) work.
 - Frameless resize handles (tiling-WM use is unaffected).
 - Hover image previews and full-name hover bubbles (only native
   tooltips on truncated names).

@@ -82,6 +82,12 @@ pub enum TaskEvent {
         is_executable: bool,
         is_desktop: bool,
     },
+    /// A new top-level window appeared after a launch (or the
+    /// watcher timed out): the busy-cursor opening state for `path`
+    /// can clear.
+    WindowOpened {
+        path: PathBuf,
+    },
     /// A filesystem operation finished. `refresh` reloads the current
     /// folder quietly (the watcher would also catch most changes, but
     /// an explicit reload keeps the UI honest on slow volumes).
@@ -238,6 +244,42 @@ pub fn spawn_recount(
         }
         let _ = tx.send(TaskEvent::ItemCounts { generation, counts });
     });
+}
+
+/// Poll the compositor's window list until a new window appears
+/// (Hyprland `clients -j`), then report `WindowOpened`. On
+/// compositors without that IPC this simply times out after ~4 s.
+/// Runs entirely on the worker thread.
+pub fn spawn_open_watcher(tx: Sender<TaskEvent>, path: PathBuf) {
+    std::thread::spawn(move || {
+        let baseline = window_pids();
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let now = window_pids();
+            if now.difference(&baseline).next().is_some() {
+                break;
+            }
+        }
+        let _ = tx.send(TaskEvent::WindowOpened { path });
+    });
+}
+
+fn window_pids() -> std::collections::HashSet<i32> {
+    let mut pids = std::collections::HashSet::new();
+    let Ok(output) = std::process::Command::new("hyprctl")
+        .args(["clients", "-j"])
+        .output()
+    else {
+        return pids;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    for part in text.split("\"pid\":").skip(1) {
+        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(pid) = digits.parse::<i32>() {
+            pids.insert(pid);
+        }
+    }
+    pids
 }
 
 pub fn spawn_devices(tx: Sender<TaskEvent>) {

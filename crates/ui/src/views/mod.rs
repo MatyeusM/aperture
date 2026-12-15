@@ -105,6 +105,11 @@ impl ApertureApp {
     /// rest. Returns whether anything is still animating (the caller
     /// decides repaint scheduling).
     pub fn paint(&mut self, ui: &mut Ui) -> bool {
+        // Busy cursor while a launched program's window is pending
+        // (set before widgets paint so hover cursors can override).
+        if self.opening.is_some() {
+            ui.ctx().set_cursor_icon(eframe::egui::CursorIcon::Progress);
+        }
         let desired_title = match &self.active_tab().kind {
             TabKind::Browser => format!(
                 "Aperture — {}",

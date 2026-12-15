@@ -4,10 +4,12 @@
 //! painted, and wheel input accumulates into whole-row snap targets
 //! — the QML views' behaviour without delegate objects.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use eframe::egui::{
-    Align2, Color32, Event, Frame, Id, Key, MouseWheelUnit, Rect, Sense, TextEdit, pos2, vec2,
+    Align2, Color32, Event, Frame, Id, Key, MouseWheelUnit, PointerButton, Rect, Sense, TextEdit,
+    pos2, vec2,
 };
 
 use aperture_core::settings::ViewMode;
@@ -513,11 +515,26 @@ impl ApertureApp {
             if editing_this {
                 continue;
             }
-            let resp = child_ui.interact(clipped, Id::unique(("row", vi)), Sense::CLICK);
+            let resp = child_ui.interact(clipped, Id::unique(("row", vi)), Sense::click_and_drag());
             if truncated_name(painter, &name, &name_font, row, name_x) {
                 resp.clone().on_hover_text(name.clone());
             }
             let modifiers = ui.ctx().input(|i| i.modifiers);
+            if resp.drag_started_by(PointerButton::Primary) {
+                let pos = pointer.unwrap_or(row.center());
+                self.begin_drag(vi, pos, modifiers.ctrl);
+            }
+            if let Some(drag) = &mut self.drag
+                && let Some(pos) = pointer
+            {
+                drag.current = pos;
+            }
+            if resp.drag_stopped_by(PointerButton::Primary) {
+                self.finish_drag(ui.ctx());
+            }
+            if self.drag.is_some() && hovered && entry.is_dir() {
+                shapes::stroke_chamfer(painter, row, shapes::Cuts::NONE, 2.0, p.accent);
+            }
             if resp.double_clicked() {
                 self.selection.caret = Some(vi);
                 self.open_row(vi);
@@ -534,6 +551,8 @@ impl ApertureApp {
                 }
             }
         }
+
+        self.paint_drag_ghost(ui, painter);
 
         // Phantom row for new folder/file.
         if matches!(&self.edit, Some(edit) if matches!(edit.kind, EditKind::NewFolder | EditKind::NewFile))
@@ -767,8 +786,24 @@ impl ApertureApp {
                 if editing_this {
                     continue;
                 }
-                let resp = child_ui.interact(clipped, Id::unique(("cell", vi)), Sense::CLICK);
+                let resp =
+                    child_ui.interact(clipped, Id::unique(("cell", vi)), Sense::click_and_drag());
                 let modifiers = ui.ctx().input(|i| i.modifiers);
+                if resp.drag_started_by(PointerButton::Primary) {
+                    let pos = pointer.unwrap_or(cell.center());
+                    self.begin_drag(vi, pos, modifiers.ctrl);
+                }
+                if let Some(drag) = &mut self.drag
+                    && let Some(pos) = pointer
+                {
+                    drag.current = pos;
+                }
+                if resp.drag_stopped_by(PointerButton::Primary) {
+                    self.finish_drag(ui.ctx());
+                }
+                if self.drag.is_some() && hovered && entry.is_dir() {
+                    shapes::stroke_chamfer(painter, cell, shapes::Cuts::cell(16.0), 2.0, p.accent);
+                }
                 if resp.double_clicked() {
                     self.selection.caret = Some(vi);
                     self.open_row(vi);
@@ -807,6 +842,8 @@ impl ApertureApp {
                 shapes::stroke_chamfer(painter, clipped, shapes::Cuts::NONE, 1.0, p.accent);
             }
         }
+
+        self.paint_drag_ghost(ui, painter);
 
         // Phantom cell for new folder/file.
         if editing_new {
@@ -967,6 +1004,150 @@ impl ApertureApp {
         }
         self.selection.paths = paths;
         let _ = (rect, offset);
+    }
+
+    fn begin_drag(&mut self, vi: usize, pos: eframe::egui::Pos2, ctrl: bool) {
+        if !self.is_selected_visible(vi) {
+            self.select_single(vi);
+        }
+        let paths = self.visible_selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let (label, icon) = self.entry_at_visible(vi).map_or_else(
+            || (String::new(), "file-outline".to_string()),
+            |ei| {
+                (
+                    self.listing.name_at(ei),
+                    crate::icons::outline(self.listing.entries[ei].icon()).to_string(),
+                )
+            },
+        );
+        self.drag = Some(crate::state::DragState {
+            paths,
+            current: pos,
+            copy: ctrl,
+            label,
+            icon,
+        });
+    }
+
+    /// Folder entry under `pos` (drop target), if any.
+    fn folder_at(&self, pos: eframe::egui::Pos2) -> Option<PathBuf> {
+        let params = self.view_params?;
+        let rect = params.rect;
+        if !rect.contains(pos) {
+            return None;
+        }
+        let offset = self.scroll.px.value();
+        let vi = match self.settings.view_mode {
+            ViewMode::List => ((pos.y - rect.min.y + offset) / params.list_row_h.max(1.0)) as usize,
+            ViewMode::Icons => {
+                let cols = params.grid_cols.max(1);
+                self.cell_at(
+                    pos,
+                    rect,
+                    offset,
+                    cols,
+                    rect.width() / cols as f32,
+                    params.grid_row_h,
+                )?
+            }
+        };
+        let ei = self.entry_at_visible(vi)?;
+        self.listing.entries[ei]
+            .is_dir()
+            .then(|| self.listing.path_at(ei))
+    }
+
+    fn finish_drag(&mut self, ctx: &eframe::egui::Context) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        let copy = ctx.input(|i| i.modifiers.ctrl);
+        let target = self.folder_at(drag.current).or_else(|| {
+            self.view_params
+                .filter(|params| params.rect.contains(drag.current))
+                .map(|_| self.listing.path.clone())
+        });
+        match target {
+            Some(dir) => {
+                let paths = drag.paths.clone();
+                self.spawn_op(
+                    if copy { "Copying…" } else { "Moving…" },
+                    true,
+                    move || {
+                        aperture_core::ops::transfer(&paths, &dir, !copy)
+                            .map(|created| format!("{} item(s) ready", created.len()))
+                            .map_err(|e| e.to_string())
+                    },
+                );
+            }
+            None => {
+                // Released outside the window. winit/eframe expose no
+                // Wayland data-drag (no seat serial is reachable), so
+                // fall back to the clipboard: paste works everywhere.
+                let uris = drag
+                    .paths
+                    .iter()
+                    .map(|p| format!("file://{}", p.display()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                ctx.copy_text(uris);
+                self.clipboard = drag.paths.clone();
+                self.clipboard_cut = false;
+                self.toast = Some(crate::state::Toast::show(
+                    "Paths copied — paste in the other app (native drag-out is not available yet)",
+                    false,
+                ));
+            }
+        }
+    }
+
+    fn paint_drag_ghost(&mut self, ui: &eframe::egui::Ui, painter: &eframe::egui::Painter) {
+        let Some(drag) = &self.drag else {
+            return;
+        };
+        let label = if drag.paths.len() > 1 {
+            format!("{} items", drag.paths.len())
+        } else {
+            drag.label.clone()
+        };
+        let icon = drag.icon.clone();
+        let current = drag.current;
+        let p = self.tokens.palette;
+        let ghost =
+            Rect::from_min_size(pos2(current.x + 12.0, current.y + 12.0), vec2(190.0, 34.0));
+        shapes::chamfer(
+            painter,
+            ghost,
+            shapes::Cuts::BR8,
+            p.surface_raised,
+            1.0,
+            p.accent,
+        );
+        self.icons.paint(
+            painter,
+            ui.ctx(),
+            &icon,
+            pos2(ghost.min.x + 18.0, ghost.center().y),
+            16.0,
+            p.text,
+        );
+        let shown = shapes::elide_right(
+            painter,
+            &label,
+            &font(FONT_BASE, F_MEDIUM),
+            ghost.width() - 44.0,
+        );
+        paint_text(
+            painter,
+            pos2(ghost.min.x + 30.0, ghost.center().y),
+            Align2::LEFT_CENTER,
+            &shown,
+            &font(FONT_BASE, F_MEDIUM),
+            p.text,
+        );
     }
 
     /// Keep the caret row inside the viewport (keyboard moves).
