@@ -752,13 +752,16 @@ impl ApertureApp {
 
                 let icon_cx = cell.center().x;
                 let thumb_top = cell.min.y + 4.0;
-                self.icons.paint(
+                // Glyph bottoms align on a common baseline 2 units
+                // (of the 24-unit viewBox) above the thumb-box
+                // bottom — Qt's IconMetrics alignment, measured
+                // per glyph from its raster alpha in icons.rs.
+                self.icons.paint_baseline(
                     painter,
                     ui.ctx(),
                     crate::icons::outline(entry.icon()),
-                    // Bottom-anchored in the thumb box, like QML
-                    // (icon sits on the first name line).
-                    pos2(icon_cx, thumb_top + visual * 0.62),
+                    icon_cx,
+                    thumb_top + visual - 2.0 * visual / 24.0,
                     visual,
                     p.text,
                 );
@@ -896,11 +899,12 @@ impl ApertureApp {
                 Some(EditKind::NewFolder) => "folder-outline",
                 _ => "file-outline",
             };
-            self.icons.paint(
+            self.icons.paint_baseline(
                 painter,
                 ui.ctx(),
                 icon,
-                pos2(phantom.center().x, phantom.min.y + 4.0 + visual / 2.0),
+                phantom.center().x,
+                phantom.min.y + 4.0 + visual - 2.0 * visual / 24.0,
                 visual,
                 p.text,
             );

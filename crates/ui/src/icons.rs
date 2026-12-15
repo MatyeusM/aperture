@@ -36,12 +36,19 @@ pub fn outline(name: &str) -> &str {
 
 #[derive(Default)]
 pub struct IconCache {
-    cache: HashMap<(String, u32), Option<TextureHandle>>,
+    /// (name, px) → (texture, bottom-pad fraction of the glyph image:
+    /// empty space below the drawn glyph, measured from the raster
+    /// alpha — the runtime equivalent of Qt's generated IconMetrics).
+    cache: HashMap<(String, u32), Option<(TextureHandle, f32)>>,
 }
 
 impl IconCache {
     /// Texture for `name` rasterized at `px` device pixels (square).
     pub fn texture(&mut self, ctx: &Context, name: &str, px: u32) -> Option<TextureId> {
+        self.texture_with_pad(ctx, name, px).map(|(id, _)| id)
+    }
+
+    fn texture_with_pad(&mut self, ctx: &Context, name: &str, px: u32) -> Option<(TextureId, f32)> {
         let key = (name.to_owned(), px);
         if !self.cache.contains_key(&key) {
             let handle = rasterize(ctx, name, px);
@@ -49,7 +56,50 @@ impl IconCache {
         }
         self.cache
             .get(&key)
-            .and_then(|h| h.as_ref().map(|h| h.id()))
+            .and_then(|h| h.as_ref().map(|(handle, pad)| (handle.id(), *pad)))
+    }
+
+    /// Paint `name` at `size` points with its glyph bottom aligned
+    /// to `baseline_y` (all glyphs in a row share one baseline,
+    /// regardless of their internal bottom padding).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_baseline(
+        &mut self,
+        painter: &Painter,
+        ctx: &Context,
+        name: &str,
+        center_x: f32,
+        baseline_y: f32,
+        size: f32,
+        tint: eframe::egui::Color32,
+    ) {
+        let ppp = ctx.pixels_per_point();
+        let px = ((size * ppp * 2.0).ceil() as u32).clamp(16, 1024);
+        match self.texture_with_pad(ctx, name, px) {
+            Some((id, pad_fraction)) => {
+                let bottom = baseline_y + pad_fraction * size;
+                let rect = Rect::from_center_size(
+                    Pos2::new(center_x, bottom - size / 2.0),
+                    vec2(size, size),
+                );
+                painter.image(
+                    id,
+                    rect,
+                    Rect::from_min_max(Pos2::ZERO, eframe::egui::pos2(1.0, 1.0)),
+                    tint,
+                );
+            }
+            None => {
+                let center = Pos2::new(center_x, baseline_y - size / 2.0);
+                let rect = Rect::from_center_size(center, vec2(size * 0.7, size * 0.7));
+                painter.rect_stroke(
+                    rect,
+                    eframe::egui::CornerRadius::ZERO,
+                    eframe::egui::Stroke::new(1.0, tint),
+                    eframe::egui::StrokeKind::Inside,
+                );
+            }
+        }
     }
 
     /// Paint `name` centred in `rect` at `size` points, tinted.
@@ -90,7 +140,7 @@ impl IconCache {
     }
 }
 
-fn rasterize(ctx: &Context, name: &str, px: u32) -> Option<TextureHandle> {
+fn rasterize(ctx: &Context, name: &str, px: u32) -> Option<(TextureHandle, f32)> {
     let svg = generated::svg_for(name)?;
     let tree = resvg::usvg::Tree::from_str(
         svg,
@@ -114,6 +164,20 @@ fn rasterize(ctx: &Context, name: &str, px: u32) -> Option<TextureHandle> {
         pixels[i * 4 + 2] = 255;
         pixels[i * 4 + 3] = src[i * 4 + 3];
     }
+    // Glyph bottom padding: first row from the bottom with coverage.
+    let mut glyph_bottom = 0usize;
+    'scan: for y in (0..px as usize).rev() {
+        for x in 0..px as usize {
+            if src[(y * px as usize + x) * 4 + 3] > 8 {
+                glyph_bottom = y + 1;
+                break 'scan;
+            }
+        }
+    }
+    let pad_fraction = (px as usize - glyph_bottom) as f32 / px.max(1) as f32;
     let image = ColorImage::from_rgba_unmultiplied([px as usize, px as usize], &pixels);
-    Some(ctx.load_texture(name, image, TextureOptions::default()))
+    Some((
+        ctx.load_texture(name, image, TextureOptions::default()),
+        pad_fraction,
+    ))
 }
