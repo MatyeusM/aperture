@@ -98,8 +98,48 @@ pub fn launch_executable_pid(path: &Path) -> Result<u32, FsError> {
     }
 }
 
+/// Explicit working-directory arguments for known terminals.
+///
+/// Passing the directory only via the child's `current_dir` is not
+/// enough: single-instance terminals (Ghostty via GApplication,
+/// GNOME Terminal via D-Bus activation, Konsole, …) forward the
+/// launch to the already-running instance, which creates the new
+/// window with *its own* inherited cwd and silently drops ours —
+/// "Open terminal here" on a parent breadcrumb then opens in
+/// whatever directory the first terminal happened to start in.
+/// The explicit flag survives activation (for Ghostty it also
+/// keeps the launch independent). Unknown programs (incl. an
+/// arbitrary `$TERMINAL`) get no flag and rely on `current_dir`.
+fn working_dir_args(program: &str, existing_args: &[String], dir: &Path) -> Vec<String> {
+    let name = Path::new(program)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| program.to_string());
+    let display = dir.display().to_string();
+    match name.as_str() {
+        "xdg-terminal-exec" => vec![format!("--dir={display}")],
+        "ghostty" | "foot" | "gnome-terminal" | "xfce4-terminal" => {
+            vec![format!("--working-directory={display}")]
+        }
+        "kitty" => vec!["--directory".into(), display],
+        "alacritty" => vec!["--working-directory".into(), display],
+        "konsole" => vec!["--workdir".into(), display],
+        "wezterm" => {
+            // `wezterm start --cwd <dir>`; don't duplicate `start`
+            // when $TERMINAL already carries it.
+            if existing_args.iter().any(|a| a == "start") {
+                vec!["--cwd".into(), display]
+            } else {
+                vec!["start".into(), "--cwd".into(), display]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Open the user's terminal in `dir`. Uses `$TERMINAL` first, then common
-/// terminals. The child inherits `current_dir`, so no shell quoting is needed.
+/// terminals. The child also inherits `current_dir`, so no shell quoting
+/// is needed; see [`working_dir_args`] for why that alone is not enough.
 pub fn open_terminal(dir: &Path) -> Result<(), FsError> {
     open_terminal_pid(dir).map(|_| ())
 }
@@ -138,10 +178,10 @@ pub fn open_terminal_pid(dir: &Path) -> Result<u32, FsError> {
     let mut last_error = None;
     for (terminal, args) in candidates {
         let mut command = Command::new(&terminal);
-        command.current_dir(dir).args(&args);
-        if terminal == "xdg-terminal-exec" {
-            command.arg(format!("--dir={}", dir.display()));
-        }
+        command
+            .current_dir(dir)
+            .args(&args)
+            .args(working_dir_args(&terminal, &args, dir));
         match command.spawn() {
             // Reap in the background (see launch_executable). Note a
             // successful spawn whose terminal exits with an error is not
@@ -162,4 +202,63 @@ pub fn open_terminal_pid(dir: &Path) -> Result<u32, FsError> {
         Some(error) => format!("Could not start a terminal: {error}"),
         None => "Could not find a terminal emulator".into(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn working_dir_args_per_terminal() {
+        let dir = Path::new("/home/matth/Projects");
+        let none: &[String] = &[];
+        assert_eq!(
+            working_dir_args("/usr/bin/ghostty", none, dir),
+            vec!["--working-directory=/home/matth/Projects"]
+        );
+        assert_eq!(
+            working_dir_args("xdg-terminal-exec", none, dir),
+            vec!["--dir=/home/matth/Projects"]
+        );
+        assert_eq!(
+            working_dir_args("kitty", none, dir),
+            vec!["--directory", "/home/matth/Projects"]
+        );
+        assert_eq!(
+            working_dir_args("alacritty", none, dir),
+            vec!["--working-directory", "/home/matth/Projects"]
+        );
+        assert_eq!(
+            working_dir_args("konsole", none, dir),
+            vec!["--workdir", "/home/matth/Projects"]
+        );
+        assert_eq!(
+            working_dir_args("foot", none, dir),
+            vec!["--working-directory=/home/matth/Projects"]
+        );
+        assert_eq!(
+            working_dir_args("gnome-terminal", none, dir),
+            vec!["--working-directory=/home/matth/Projects"]
+        );
+        assert_eq!(
+            working_dir_args("xfce4-terminal", none, dir),
+            vec!["--working-directory=/home/matth/Projects"]
+        );
+        // Unknown terminals rely on the inherited cwd only.
+        assert!(working_dir_args("xterm", none, dir).is_empty());
+        assert!(working_dir_args("my-term", none, dir).is_empty());
+    }
+
+    #[test]
+    fn working_dir_args_wezterm_start_handling() {
+        let dir = Path::new("/home/matth/Projects");
+        assert_eq!(
+            working_dir_args("wezterm", &[], dir),
+            vec!["start", "--cwd", "/home/matth/Projects"]
+        );
+        assert_eq!(
+            working_dir_args("wezterm", &["start".into()], dir),
+            vec!["--cwd", "/home/matth/Projects"]
+        );
+    }
 }

@@ -217,7 +217,10 @@ impl ApertureApp {
         let disp = vec2(iw as f32 * scale, ih as f32 * scale);
         let center = canvas.center() + self.viewer_pan;
         let img_rect = Rect::from_center_size(center, disp);
-        painter.image(
+        // Clip to the canvas: at zoom > fit the image is larger than
+        // the pane and must not paint over the title bar, sidebar,
+        // or status bar around it.
+        painter.with_clip_rect(canvas).image(
             tex_id,
             img_rect,
             Rect::from_min_max(eframe::egui::Pos2::ZERO, pos2(1.0, 1.0)),
