@@ -69,6 +69,10 @@ pub struct ApertureApp {
     /// Currently hovered entry (path, since, cell rect) for previews.
     pub hover_entry: Option<(PathBuf, Instant, Rect)>,
     pub preview: Option<crate::state::HoverPreview>,
+    /// Space pressed on the caret item: start a pinned preview as
+    /// soon as the paint loop knows the caret cell's rect (the
+    /// keyboard handler runs before paint and has no rect).
+    pub preview_request: Option<PathBuf>,
     pub scroll: Scroll,
     pub view_params: Option<ViewParams>,
     /// Screen rect of the caret row/cell from the last paint (context

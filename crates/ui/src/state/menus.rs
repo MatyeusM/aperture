@@ -176,13 +176,17 @@ pub struct OpeningState {
 
 /// Large hover preview for an image/video entry (shown after a
 /// 2 s dwell, beside the cell). Video previews stream frames from
-/// an ffmpeg subprocess until `cancel` is set.
+/// an ffmpeg subprocess until `cancel` is set. A `pinned` preview
+/// was requested instantly with Space: it ignores hover dwell and
+/// follows the caret cell until toggled off, Escaped, or the caret
+/// moves to another item.
 pub struct HoverPreview {
     pub path: PathBuf,
     pub rect: eframe::egui::Rect,
     pub texture: Option<eframe::egui::TextureHandle>,
     pub size: (u32, u32),
     pub loading: bool,
+    pub pinned: bool,
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 

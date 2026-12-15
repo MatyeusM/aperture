@@ -143,7 +143,11 @@ impl ApertureApp {
         let p = self.tokens.palette;
 
         if self.path_editing {
-            let mut child_ui = child(ui, rect);
+            let edit_font = font(FONT_BASE, F_MEDIUM);
+            let mut child_ui = child(
+                ui,
+                crate::views::centered_line_rect(ui.ctx(), &edit_font, rect),
+            );
             let painter = ui.painter();
             let focused_border = p.focus;
             shapes::fill_rect(painter, rect, p.surface_raised);
@@ -156,7 +160,7 @@ impl ApertureApp {
             let edit = TextEdit::singleline(&mut self.path_text)
                 .id(text_id)
                 .desired_width(rect.width())
-                .font(font(FONT_BASE, F_MEDIUM))
+                .font(edit_font)
                 .text_color(p.text)
                 .frame(Frame::NONE);
             let resp = child_ui.add(edit);

@@ -131,12 +131,16 @@ impl ApertureApp {
                 shapes::stroke_chamfer(painter, field_rect, shapes::Cuts::NONE, 1.0, p.border);
                 let text_id = Id::unique("dialog-text");
                 ctx.memory_mut(|m| m.request_focus(text_id));
-                let mut child_ui = child(ui, field_rect);
+                let edit_font = font(FONT_BASE, F_MEDIUM);
+                let mut child_ui = child(
+                    ui,
+                    crate::views::centered_line_rect(&ctx, &edit_font, field_rect),
+                );
                 let resp = child_ui.add(
                     eframe::egui::TextEdit::singleline(&mut self.dialog_text)
                         .id(text_id)
                         .desired_width(field_rect.width() - 8.0)
-                        .font(font(FONT_BASE, F_MEDIUM))
+                        .font(edit_font)
                         .text_color(p.text)
                         .frame(Frame::NONE),
                 );

@@ -74,6 +74,7 @@ impl ApertureApp {
         let mut start_external = false;
         let window_rect = ui.max_rect();
         let mut hovered_entry: Option<(PathBuf, Rect, FileKind)> = None;
+        let mut caret_entry: Option<(PathBuf, Rect, FileKind)> = None;
         for vi in first..(first + visible_rows).min(count) {
             let Some(ei) = self.entry_at_visible(vi) else {
                 break;
@@ -93,6 +94,9 @@ impl ApertureApp {
             let editing_this = matches!(&self.edit, Some(edit) if matches!(&edit.kind, EditKind::Rename(p) if p == &self.listing.path_at(ei)));
             if hovered && !editing_this {
                 hovered_entry = Some((self.listing.path_at(ei), row, entry.kind));
+            }
+            if is_caret && !editing_this {
+                caret_entry = Some((self.listing.path_at(ei), row, entry.kind));
             }
             let (f, u) = self.hovers.step(
                 &format!("row:{}", self.listing.path_at(ei).display()),
@@ -257,7 +261,7 @@ impl ApertureApp {
             }
         }
 
-        self.update_hover_preview(ui.max_rect(), hovered_entry);
+        self.update_hover_preview(ui.max_rect(), hovered_entry, caret_entry);
         if start_external {
             self.start_external_drag();
         }

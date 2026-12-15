@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use aperture_core::entry::FileKind;
+use aperture_core::settings::ViewMode;
 use eframe::egui::Rect;
 
 use crate::worker::{self};
@@ -98,6 +99,51 @@ impl ApertureApp {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.preview = None;
+        self.preview_request = None;
+    }
+
+    /// Dismiss the preview because the user asked to close it
+    /// (Space toggle / Escape): also restart the hover dwell for
+    /// the same entry, so a still-hovered item does not instantly
+    /// reappear via the 2 s hover path.
+    pub fn dismiss_preview(&mut self) {
+        let path = self.preview.as_ref().map(|preview| preview.path.clone());
+        self.close_preview();
+        if let Some(path) = path
+            && let Some((hovered, since, _)) = &mut self.hover_entry
+            && *hovered == path
+        {
+            *since = Instant::now();
+        }
+    }
+
+    /// Space on the caret item: toggle the instant (pinned)
+    /// preview for image/video entries. Other kinds have no
+    /// preview, so Space keeps its old meaning there: open.
+    pub fn toggle_preview_at_caret(&mut self, caret: usize) {
+        let (Some(path), Some(kind)) = (self.path_at_visible(caret), self.kind_at_visible(caret))
+        else {
+            return;
+        };
+        if !matches!(kind, FileKind::Image | FileKind::Video) {
+            self.open_row(caret);
+            return;
+        }
+        let showing = self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.path == path);
+        if showing {
+            self.dismiss_preview();
+        } else {
+            self.preview_request = Some(path);
+        }
+    }
+
+    /// Beside placement only in icons view; list rows span the
+    /// full width, so previews go above/below there instead.
+    fn preview_beside_allowed(&self) -> bool {
+        self.settings.view_mode == ViewMode::Icons
     }
 
     /// Hover-preview lifecycle, driven from the list/grid paint
@@ -109,7 +155,47 @@ impl ApertureApp {
         &mut self,
         window: Rect,
         hovered: Option<(PathBuf, Rect, FileKind)>,
+        current: Option<(PathBuf, Rect, FileKind)>,
     ) {
+        // Consume a pending Space request now that this paint
+        // knows the caret cell's rect. A request whose caret has
+        // already moved on is dropped rather than previewing the
+        // wrong item; one whose cell is not painted this frame
+        // (scrolled off) stays pending.
+        if let Some(request) = self.preview_request.clone() {
+            match &current {
+                Some((path, cell, kind)) if *path == request => {
+                    self.preview_request = None;
+                    if matches!(kind, FileKind::Image | FileKind::Video) {
+                        self.start_preview(path.clone(), *kind, window, *cell, true);
+                    }
+                }
+                Some(_) => self.preview_request = None,
+                None => {}
+            }
+        }
+        // A pinned (Space) preview follows the caret cell and
+        // ignores hover; moving the caret to another item closes
+        // it. While the caret cell is not painted (scrolled off)
+        // it simply stays up.
+        let pinned_path = self
+            .preview
+            .as_ref()
+            .filter(|preview| preview.pinned)
+            .map(|preview| preview.path.clone());
+        if let Some(pinned_path) = pinned_path {
+            match &current {
+                Some((path, cell, _)) if *path == pinned_path => {
+                    let beside = self.preview_beside_allowed();
+                    if let Some(preview) = &mut self.preview {
+                        preview.rect = preview_placement(window, *cell, beside);
+                    }
+                }
+                Some(_) => self.dismiss_preview(),
+                None => {}
+            }
+            return;
+        }
         let Some((path, cell, kind)) = hovered else {
             self.hover_entry = None;
             self.close_preview();
@@ -146,15 +232,25 @@ impl ApertureApp {
             .as_ref()
             .is_some_and(|preview| preview.path == path);
         if ready && !current {
-            self.start_preview(path, kind, window, cell);
-        } else if current && let Some(preview) = &mut self.preview {
-            preview.rect = preview_placement(window, cell);
+            self.start_preview(path, kind, window, cell, false);
+        } else if current {
+            let beside = self.preview_beside_allowed();
+            if let Some(preview) = &mut self.preview {
+                preview.rect = preview_placement(window, cell, beside);
+            }
         }
     }
 
-    fn start_preview(&mut self, path: PathBuf, kind: FileKind, window: Rect, cell: Rect) {
+    fn start_preview(
+        &mut self,
+        path: PathBuf,
+        kind: FileKind,
+        window: Rect,
+        cell: Rect,
+        pinned: bool,
+    ) {
         self.close_preview();
-        let rect = preview_placement(window, cell);
+        let rect = preview_placement(window, cell, self.preview_beside_allowed());
         match kind {
             FileKind::Image => {
                 self.preview = Some(crate::state::HoverPreview {
@@ -163,6 +259,7 @@ impl ApertureApp {
                     texture: None,
                     size: (0, 0),
                     loading: true,
+                    pinned,
                     cancel: None,
                 });
                 worker::spawn_preview_image(self.task_tx.clone(), path);
@@ -175,6 +272,7 @@ impl ApertureApp {
                     texture: None,
                     size: (0, 0),
                     loading: true,
+                    pinned,
                     cancel: Some(cancel.clone()),
                 });
                 worker::spawn_preview_video(self.task_tx.clone(), path, cancel);
@@ -184,17 +282,20 @@ impl ApertureApp {
     }
 }
 
-/// Hover-preview placement (Qt's `showHoverPreview`): beside the
-/// cell when there is room (tall box), above/below otherwise,
-/// clamped inside the window.
-fn preview_placement(window: Rect, cell: Rect) -> Rect {
+/// Preview placement (Qt's `showHoverPreview`): beside the cell
+/// when there is room (tall box), above/below otherwise, clamped
+/// inside the window. `allow_beside` is false in list view: a row
+/// spans the full width, so the only "beside" space is the sidebar
+/// strip — above/below reads better there. Icons view keeps the
+/// beside placement.
+fn preview_placement(window: Rect, cell: Rect, allow_beside: bool) -> Rect {
     let side_left = cell.center().x > window.center().x;
     let avail_w = if side_left {
         cell.min.x - window.min.x - 12.0
     } else {
         window.max.x - cell.max.x - 12.0
     };
-    let beside = avail_w >= 200.0;
+    let beside = allow_beside && avail_w >= 200.0;
     let w = if beside {
         520.0f32.min(avail_w)
     } else {

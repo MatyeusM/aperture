@@ -2,11 +2,25 @@
 //! and plain text. Re-exported from `views` so existing
 //! `crate::views::…` paths keep working.
 
-use eframe::egui::{Align2, Color32, FontId, Id, Painter, Pos2, Rect, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{
+    Align2, Color32, Context, FontId, Id, Painter, Pos2, Rect, Ui, UiBuilder, pos2, vec2,
+};
 
 /// A child `Ui` clipped to `rect` (absolute screen coordinates).
 pub fn child(ui: &mut Ui, rect: Rect) -> Ui {
     ui.new_child(UiBuilder::new().max_rect(rect))
+}
+
+/// `rect` shrunk vertically to one text line, centred. A
+/// singleline `TextEdit` is allocated at its natural height from
+/// the top of whatever rect it is given (egui centres the text
+/// inside the widget, not the widget inside our box), so hosting
+/// it in a taller box leaves the text sitting high. Hosting it in
+/// this line-height rect centred in the box centres the text.
+pub fn centered_line_rect(ctx: &Context, font_id: &FontId, rect: Rect) -> Rect {
+    let text_h = ctx.fonts_mut(|f| f.row_height(font_id))
+        + ctx.global_style().spacing.extra_text_line_spacing;
+    Rect::from_center_size(rect.center(), vec2(rect.width(), text_h.min(rect.height())))
 }
 
 /// Select all text in the TextEdit state for `id` (the QML editors

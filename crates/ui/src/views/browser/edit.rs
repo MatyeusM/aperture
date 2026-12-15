@@ -19,7 +19,11 @@ impl ApertureApp {
             ui.ctx().memory_mut(|m| m.request_focus(text_id));
             edit.focus_requested = false;
         }
-        let mut child_ui = child(ui, rect);
+        let edit_font = font(FONT_BASE, F_MEDIUM);
+        let mut child_ui = child(
+            ui,
+            crate::views::centered_line_rect(ui.ctx(), &edit_font, rect),
+        );
         let painter = ui.painter();
         let is_new = matches!(edit.kind, EditKind::NewFolder | EditKind::NewFile);
         if is_new {
@@ -29,7 +33,7 @@ impl ApertureApp {
         let text_edit = TextEdit::singleline(&mut edit.text)
             .id(text_id)
             .desired_width(rect.width())
-            .font(font(FONT_BASE, F_MEDIUM))
+            .font(edit_font)
             .text_color(p.text)
             .frame(Frame::NONE);
         let resp = child_ui.add(text_edit);

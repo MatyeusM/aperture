@@ -71,6 +71,7 @@ impl ApertureApp {
             drop_hover: false,
             hover_entry: None,
             preview: None,
+            preview_request: None,
             scroll: Scroll::new(),
             view_params: None,
             caret_rect: None,

@@ -16,7 +16,9 @@ pub mod viewer;
 mod buttons;
 mod text;
 
-pub use text::{child, paint_text, paint_tracked_text, select_text_range, tracked_width};
+pub use text::{
+    centered_line_rect, child, paint_text, paint_tracked_text, select_text_range, tracked_width,
+};
 
 use std::time::Duration;
 

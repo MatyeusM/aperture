@@ -232,6 +232,8 @@ impl ApertureApp {
         if pressed(Key::Escape) {
             if self.popup.is_some() {
                 self.popup = None;
+            } else if self.preview.is_some() || self.preview_request.is_some() {
+                self.dismiss_preview();
             } else {
                 self.clear_selection();
             }
@@ -281,7 +283,14 @@ impl ApertureApp {
                 self.move_caret(last - caret as i32, shift);
                 self.ensure_caret_visible();
             }
-        } else if (pressed(Key::Enter) || pressed(Key::Space))
+        } else if pressed(Key::Space)
+            && let Some(caret) = self.selection.caret
+        {
+            // Space previews instantly (the hover preview without
+            // the dwell); Enter still opens. Non-media kinds have
+            // no preview and fall back to opening.
+            self.toggle_preview_at_caret(caret);
+        } else if pressed(Key::Enter)
             && let Some(caret) = self.selection.caret
         {
             self.open_row(caret);
