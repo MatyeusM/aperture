@@ -127,9 +127,10 @@ egui views (crates/ui/src)  ──►  aperture-core
   the optional initial path and calls `aperture_ui::run()`; all UI
   state and painting live in `crates/ui`.
 - eframe is **glow-only**: `default-features = false` plus
-  `glow`/`wayland`/`clipboard`/`default_fonts` in
-  `crates/ui/Cargo.toml`. Do not enable `wgpu` (binary size), and
-  think before re-enabling `accesskit`/`x11` (~5 MiB).
+  `glow`/`wayland`/`clipboard` in `crates/ui/Cargo.toml`. Do not
+  enable `wgpu` (binary size) or `default_fonts` (egui's bundled
+  fonts must never be used; `fonts.rs` audits for them), and think
+  before re-enabling `accesskit`/`x11` (~5 MiB).
 - The window is frameless (`ViewportBuilder::with_decorations(false)`);
   title-bar drag and window controls go through `ViewportCommand`.
 - egui 0.38: `eframe::App` is `logic()` (drain worker events, no

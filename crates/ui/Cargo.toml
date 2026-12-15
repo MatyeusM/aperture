@@ -11,9 +11,10 @@ description = "egui frontend for Aperture"
 aperture-core.workspace = true
 # Glow renderer only: `default-features = false` keeps wgpu (and its
 # backend zoo) out of the binary entirely, per the spike brief.
+# No `default_fonts` either: egui's bundled fonts must never be used
+# (fonts.rs starts from empty definitions and audits for them).
 eframe = { version = "0.38", default-features = false, features = [
     "clipboard",
-    "default_fonts",
     "glow",
     "wayland",
 ] }

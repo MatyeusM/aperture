@@ -18,8 +18,10 @@ come from the same `aperture_core::Theme` values.
 ## Design choices
 
 - **Glow renderer only.** eframe is built with
-  `default-features = false` + `glow`/`wayland`/`clipboard`/
-  `default_fonts` (no wgpu anywhere in the tree; verified with
+  `default-features = false` + `glow`/`wayland`/`clipboard`
+  (no wgpu, no x11, and no `default_fonts` — egui's bundled fonts
+  are never used; `fonts.rs` starts from empty definitions and
+  warns if any appear); verified with
   `cargo tree` and `ldd`). `accesskit` and `x11` were dropped for
   binary size — see Measurements.
 - **Colours mix in Oklch** (`src/color.rs`): hover fills, button
@@ -86,16 +88,17 @@ Known gaps vs the former Qt build:
 
 | | former Qt build | egui frontend |
 | --- | --- | --- |
-| Binary | 8.6 MiB | 21 MiB full features; **16 MiB trimmed** |
+| Binary | 8.6 MiB | 21 MiB full features; **14.9 MiB shipped** |
 | Idle PSS (home) | 122.3 MiB | **38.4 MiB** (release) |
 | Idle RSS | 178.6 MiB | 90.3 MiB (release) |
 
-The trimmed build drops eframe's `accesskit` and `x11` features
-(Wayland + glow only); re-enabling them costs ~5 MiB. Even trimmed,
-the binary is over the 15 MiB budget — eframe/winit/glow, resvg
-and the image decoders dominate. Size work (smaller decoders,
-`opt-level = "s"` package overrides, dropping `image` in favour of
-core's png/webp paths) is future work.
+The shipped build drops eframe's `accesskit`, `x11` and
+`default_fonts` features (Wayland + glow only; re-enabling
+accesskit+x11 costs ~5 MiB) and embeds only the subsetted Rajdhani
+weights. At 14.9 MiB it is under the 15 MiB budget; what remains is
+eframe/winit/glow, resvg and the image decoders. Further size work
+(build-time icon rasterization, smaller decoders,
+`opt-level = "s"` package overrides) is future work.
 
 `/usr/bin` (3,426 entries) scrolls windowed in the icons view;
 only visible rows are painted, icons rasterize lazily per glyph
