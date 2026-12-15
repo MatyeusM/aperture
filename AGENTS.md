@@ -146,6 +146,69 @@ egui views (crates/ui/src)  ──►  aperture-core
   only visible rows/cells are drawn (windowed list/grid). Repaint
   requests must stop when animations settle (`anim.rs`).
 
+## Patched winit (Wayland drag-and-drop) — remove when eframe moves to 0.31
+
+Native Wayland drag-and-drop (incoming drops and outgoing drags)
+comes from a **vendored, patched winit 0.30.13** in `patches/winit`,
+wired via `[patch.crates-io]` in the workspace `Cargo.toml`.
+Stock winit 0.30 (what eframe 0.38 pins) has no Wayland DnD at all:
+no incoming `DroppedFile` events, and no way to start an outgoing
+drag (the seat serial needed for `wl_data_device.start_drag` is
+not reachable through eframe/winit public APIs). The patch is
+[FairyHmm/winit](https://github.com/FairyHmm/winit) commit
+`96547a07cb946e19b1ad56007dafa0a890f38cf2` (based directly on
+0.30.13; see emilk/egui#8805), vendored so the build is offline
+and reproducible. App code uses exactly two entry points:
+`winit::start_drag_files(paths, None)` in
+`crates/ui/src/views/browser.rs` (`start_external_drag`) and
+egui's `raw.dropped_files`/`hovered_files` for incoming drops.
+
+**Before removing it, check:**
+
+1. The eframe version in `crates/ui/Cargo.toml` — look at what
+   winit version its `egui-winit` requires
+   (`cargo tree -p aperture-ui -i winit`, or the egui-winit
+   manifest). The patch is obsolete only once that is winit 0.31+
+   (upstream DnD landed there; egui main was still on 0.30 when
+   this was written).
+2. What the 0.31 API looks like in the version you now depend on:
+   it is a different design (`ActiveEventLoop::start_drag` with
+   `DataTransferSendBuilder`, async fetch for incoming data — see
+   the `dnd.rs` example in winit 0.31). Check whether egui-winit
+   surfaces outgoing drags at all, or whether `start_external_drag`
+   must be ported to the new builder API.
+3. Test on the live Hyprland session both ways: drag a file out
+   of Aperture into another app, and drag a file in from another
+   app. Screenshots alone cannot prove DnD works.
+
+**Removal steps:**
+
+1. Delete the `[patch.crates-io]` `winit` entry from the workspace
+   `Cargo.toml` and delete `patches/` entirely.
+2. In `crates/ui/Cargo.toml`: drop the direct `winit` dependency
+   if `start_drag_files` no longer exists upstream (or port the
+   call site); eframe features stay `glow`/`wayland`/`clipboard`.
+3. Port `start_external_drag` to the new API if needed, keeping
+   the trigger semantics: internal egui drag first (move/copy
+   between folders), native drag only once the pointer leaves
+   the window.
+4. `cargo update`, build, test both drag directions live,
+   `cargo lint` + `cargo test-all`, live screenshot.
+5. Update this section and `crates/ui/README.md` (DnD bullets,
+   measurements) in the same commit.
+
+**Regenerating the patch** (only if it must change before 0.31
+lands): copy the fork tree at the pinned commit into
+`patches/winit` (just `Cargo.toml`, `build.rs`, `src/`, `LICENSE`,
+`README.md`), strip the trailing `[[example]]`/`[workspace]`
+sections from its `Cargo.toml`, and inline the
+`[workspace.package]` values (`edition = "2021"`,
+`rust-version = "1.70.0"`, `license = "Apache-2.0"`, the
+`rust-windowing/winit` repository URL, and a concrete `serde`
+dependency). `diff -r` against the registry `winit-0.30.13` copy
+shows exactly the DnD additions (six files). Never hand-edit
+`patches/winit` for app features.
+
 ## UI style
 
 - Use `Tokens` for color, spacing, type, and motion
