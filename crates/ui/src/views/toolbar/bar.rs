@@ -144,10 +144,13 @@ impl ApertureApp {
 
         if self.path_editing {
             let edit_font = font(FONT_BASE, F_MEDIUM);
-            let mut child_ui = child(
-                ui,
-                crate::views::centered_line_rect(ui.ctx(), &edit_font, rect),
-            );
+            // Inset 4 px from the border so the text never touches
+            // it (against the focused accent border the first
+            // glyph otherwise nearly disappears into it).
+            let mut edit_rect = crate::views::centered_line_rect(ui.ctx(), &edit_font, rect);
+            edit_rect.min.x += 4.0;
+            edit_rect.max.x -= 4.0;
+            let mut child_ui = child(ui, edit_rect);
             let painter = ui.painter();
             let focused_border = p.focus;
             shapes::fill_rect(painter, rect, p.surface_raised);
@@ -159,7 +162,7 @@ impl ApertureApp {
             }
             let edit = TextEdit::singleline(&mut self.path_text)
                 .id(text_id)
-                .desired_width(rect.width())
+                .desired_width(edit_rect.width())
                 .font(edit_font)
                 .text_color(p.text)
                 .frame(Frame::NONE);

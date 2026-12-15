@@ -132,10 +132,11 @@ impl ApertureApp {
                 let text_id = Id::unique("dialog-text");
                 ctx.memory_mut(|m| m.request_focus(text_id));
                 let edit_font = font(FONT_BASE, F_MEDIUM);
-                let mut child_ui = child(
-                    ui,
-                    crate::views::centered_line_rect(&ctx, &edit_font, field_rect),
-                );
+                // Same 4 px border inset as the location editor.
+                let mut edit_rect = crate::views::centered_line_rect(&ctx, &edit_font, field_rect);
+                edit_rect.min.x += 4.0;
+                edit_rect.max.x -= 4.0;
+                let mut child_ui = child(ui, edit_rect);
                 let resp = child_ui.add(
                     eframe::egui::TextEdit::singleline(&mut self.dialog_text)
                         .id(text_id)
