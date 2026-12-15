@@ -232,6 +232,15 @@ impl ApertureApp {
                 tint,
             );
 
+            // Register the tab's own click first and the close button
+            // after it: egui hit-testing gives the click to the
+            // last-registered (topmost) widget, so the × must come
+            // after the full-tab interact or it never sees clicks.
+            let resp = ui.interact(rect, Id::unique(("tab", index)), Sense::CLICK);
+            if resp.clicked() {
+                activate_index = Some(index);
+            }
+
             if closable {
                 let close_rect = Rect::from_center_size(
                     pos2(rect.max.x - 10.0, rect.center().y),
@@ -250,11 +259,6 @@ impl ApertureApp {
                 if close_resp.clicked() {
                     close_index = Some(index);
                 }
-            }
-
-            let resp = ui.interact(rect, Id::unique(("tab", index)), Sense::CLICK);
-            if resp.clicked() {
-                activate_index = Some(index);
             }
             let _ = child; // (child Ui helper kept for other views)
         }

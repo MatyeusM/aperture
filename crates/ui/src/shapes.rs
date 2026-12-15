@@ -206,16 +206,16 @@ pub fn wrap_two_lines(painter: &Painter, text: &str, font: &FontId, max_width: f
         return vec![text.to_owned()];
     }
     let mut first = String::new();
-    let mut rest_start = text.len();
-    let mut offset = 0usize;
+    let mut offset = 0usize; // byte offset of the current word in `text`
     for word in text.split(' ') {
-        // A single word longer than the line: elide it instead of
-        // letting it overflow into neighbouring cells.
+        // A word longer than the line with no break opportunity
+        // before it: split it mid-word across the two lines (the
+        // remainder is elided on line two if it still overflows).
         if first.is_empty() && text_width(painter, word, font) > max_width {
-            first = elide_right(painter, word, font, max_width);
-            offset += word.len() + 1;
-            rest_start = offset;
-            break;
+            let head_len = fitting_prefix_len(painter, word, font, max_width);
+            let head = &word[..head_len];
+            let tail = &text[offset + head_len..];
+            return vec![head.to_owned(), elide_right(painter, tail, font, max_width)];
         }
         let candidate = if first.is_empty() {
             word.to_owned()
@@ -223,25 +223,33 @@ pub fn wrap_two_lines(painter: &Painter, text: &str, font: &FontId, max_width: f
             format!("{first} {word}")
         };
         if text_width(painter, &candidate, font) > max_width && !first.is_empty() {
-            rest_start = offset;
-            break;
+            return vec![
+                first,
+                elide_right(painter, &text[offset..], font, max_width),
+            ];
         }
         first = candidate;
         offset += word.len() + 1;
-        rest_start = text.len();
     }
-    if rest_start >= text.len() {
-        return vec![first];
+    vec![first]
+}
+
+/// Byte length of the longest char prefix of `word` fitting `max_width`
+/// (at least one char, even if a single char already overflows).
+fn fitting_prefix_len(painter: &Painter, word: &str, font: &FontId, max_width: f32) -> usize {
+    let chars: Vec<char> = word.chars().collect();
+    let mut lo = 1usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let prefix: String = chars[..mid].iter().collect();
+        if text_width(painter, &prefix, font) <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
     }
-    if first.is_empty() {
-        // Single very long word: hard-elide into line one.
-        return vec![elide_right(painter, text, font, max_width)];
-    }
-    let rest = &text[rest_start.min(text.len())..];
-    vec![
-        first,
-        elide_right(painter, rest.trim_start(), font, max_width),
-    ]
+    chars[..lo].iter().map(|c| c.len_utf8()).sum()
 }
 
 #[cfg(test)]
