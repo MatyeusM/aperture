@@ -16,20 +16,21 @@ python3 scripts/fetch-assets.py   # refresh Rajdhani + curated MDI SVGs
 ./scripts/smoke.sh        # launch on the live session and capture a screenshot
 ```
 
-Do not use Qt's `offscreen` platform for visual checks. Hyprland can suppress
-the window entirely (0×0). Use the real session and `grim`/`hyprctl`.
+Do visual checks on the real session with `grim`/`hyprctl`, never headless:
+Hyprland can suppress a headless window entirely (0×0).
 
 ## Layering (do not break this)
 
 ```
-QML  ──►  cxx-qt bridge (crates/ui/src)  ──►  aperture-core
+egui views (crates/ui/src)  ──►  aperture-core
 ```
 
-- `crates/core` is pure Rust and must not depend on Qt or cxx-qt.
-- QML never calls `std::fs`, `std::process`, or archive libraries directly.
-- The bridge translates Qt types to core types, runs slow work on a worker
-  thread, and updates models/properties only on the Qt thread.
-- Put logic in core when it can be tested without Qt. Add a unit test there.
+- `crates/core` is pure Rust and must not depend on egui/eframe.
+- Views never call `std::fs`, `std::process`, or archive libraries directly.
+- Workers (`crates/ui/src/worker.rs`) run slow work on `std::thread`s and
+  report over `mpsc`; all state changes happen on the UI thread when the
+  events are drained.
+- Put logic in core when it can be tested without a GUI. Add a unit test there.
 
 ## Where things live
 
@@ -42,36 +43,35 @@ QML  ──►  cxx-qt bridge (crates/ui/src)  ──►  aperture-core
 | archive detection, listing, extraction | `crates/core/src/archive/` |
 | image metadata and image directory lists | `crates/core/src/image.rs` |
 | persisted settings | `crates/core/src/settings.rs` |
-| QAbstractListModels and app controller | `crates/ui/src/` |
-| QML module and screens | `crates/ui/qml/` |
-| design tokens and visual rules | `crates/ui/qml/Theme.qml`, `docs/design.md` |
+| egui app state, workers, views | `crates/ui/src/` (`app.rs`, `worker.rs`, `views/`) |
+| design tokens and visual rules | `crates/ui/src/theme.rs`, `docs/design.md` |
 | vendored assets | `assets/` |
 | desktop entry and app icon | `packaging/` |
 
 ## Invariants
 
-1. **Never block the Qt thread.** Directory scans, archive reads/extractions,
-   and file operations run on `std::thread` workers. Use the cxx-qt
-   `Threading`/`qt_thread().queue(...)` pattern already used by
-   `FileListModel` and `ArchiveModel`. This includes *all* filesystem calls:
+1. **Never block the UI thread.** Directory scans, archive reads/extractions,
+   and file operations run on `std::thread` workers reporting over `mpsc`
+   (see `crates/ui/src/worker.rs`). This includes *all* filesystem calls:
    never call `std::fs`, `Path::exists`, `Path::is_dir`, or `canonicalize` on
-   the Qt thread. An unready external drive can block for 5–10 seconds inside
+   the UI thread. An unready external drive can block for 5–10 seconds inside
    the kernel, and that must never freeze navigation.
 2. **Navigation never waits for storage.** Changing location updates the path,
    breadcrumbs, and loading state immediately, then starts a worker. A new
    navigation always wins; it must not wait for an old scan, even one stuck on
    a sleeping drive. Bump the generation before spawning, stream results in
-   batches, and discard stale batches on the Qt thread. A slow scan shows a
+   batches, and discard stale batches on the UI thread. A slow scan shows a
    loading state and, after a short delay, “Waiting for drive…” with a cancel
    action. Back, up, and typing another path stay available the whole time.
 3. **Stream, don’t batch up.** Use `DirectoryScanner::next_batch` and append
-   rows with insert signals. Do not hold the first batch until the whole
-   directory is read. A fast scan may be buffered briefly so it appears sorted;
-   a slow scan must show entries as they arrive.
-4. **Models reset on the Qt thread.** Call `beginResetModel`/`endResetModel`
-   (or insert/remove signals) only from a queued closure, never from a worker.
+   rows as batches arrive. Do not hold the first batch until the whole
+   directory is read. The worker then sends one sorted final listing; a
+   slow scan shows entries as they arrive, a fast scan ends sorted.
+4. **State changes only on the UI thread.** Workers send messages; the UI
+   applies them in `drain_events` and paints. Never mutate app state from a
+   worker thread.
 5. **Stale loads must lose.** Increment the model generation before spawning a
-   worker and check it again in the queued closure. Rapid navigation is normal.
+   worker and check it again when draining events. Rapid navigation is normal.
 6. **Archive paths are untrusted.** Reject absolute paths, `..`, and escaping
    symlinks. Use `safe_relative_path`/`safe_join`; prefer
    `ZipFile::enclosed_name` and `tar::Entry::unpack_in`. External RAR tools are
@@ -79,76 +79,80 @@ QML  ──►  cxx-qt bridge (crates/ui/src)  ──►  aperture-core
 7. **No desktop folder on tiling WMs.** `SystemInfo.hasDesktop` drives both the
    sidebar and the default hiding of `~/Desktop` inside Home. Do not hard-code
    `~/Desktop`.
-8. **One browser tab per window.** `TabsModel` always starts with the browser
+8. **One browser tab per window.** The tab list always starts with the browser
    at index 0. Folders navigate that tab; archives and images open deduplicated
    viewer tabs. The tab strip is hidden while the browser is the only tab. A
    second browser means a second application instance.
 9. **One source of truth for settings.** UI state that survives restart goes
-   through `aperture-core::settings::Settings`. QML only mirrors it.
-10. **Accessible by construction.** Every interactive custom item needs
-    `Accessible.name` (and a useful description when the name is not enough).
-    Icon-only buttons must have a text alternative. Keyboard operation
+   through `aperture-core::settings::Settings`. Views only mirror it.
+10. **Accessible by construction.** Every icon-only button needs a text
+    alternative (hover label today; the accesskit tree is a known gap —
+    see `crates/ui/README.md`). Keyboard operation
     follows `docs/decisions/0001-no-focus-states-in-tabs.md`: no focus
     states or Tab stops inside tabs (keys route by mode and act on the
     current item); dialogs keep visible, trapped focus. Every action
     must remain reachable without a pointer.
-11. **Respect motion preferences.** Use `Theme.duration` and
-    `Theme.animations`; never scatter raw animation durations.
+11. **Respect motion preferences.** Use `Tokens::duration` (gated by
+    `Settings.animations`); never scatter raw animation durations.
 12. **The app must run without optional tools.** ZIP, TAR/TAR.GZ, and 7z work
     natively. RAR uses `7z`/`unrar` if present; missing tools produce a friendly,
     actionable message, not a crash.
 13. **Generated assets only.** The build must not fetch fonts or icons at
     compile time. Fonts are tracked in `assets/fonts/`. `scripts/fetch-assets.py`
     caches every glyph from `@mdi/js` into the git-ignored
-    `assets/icons/mdi-all/`, then emits only the names found in Rust/QML source
+    `assets/icons/mdi-all/`, then emits only the names found in Rust source
     into `assets/icons/mdi/` for the build to embed. Both directories are
     ignored; run the script after cloning and commit only generator changes.
 14. **No Linux icon theme, no exceptions.** Files, folders, places, devices,
     and UI — `.desktop` files included — use the curated MDI set. A `.desktop`
     file's `Icon=` value is for launching only, never for display; never ask
-    Qt or the system icon theme for a generic theme icon.
+    the system icon theme for a generic theme icon.
 
 ## Adding a feature
 
 1. Add the smallest core API that expresses the operation, with an error type
    and a unit test.
-2. Add a bridge invokable/property/model role. Keep Qt type conversion at the
-   edge.
-3. Add QML using existing components (`AppIcon`, `IconButton`, `Toast`,
-   `ConfirmDialog`, `TextInputDialog`) before creating a new primitive.
-4. Wire keyboard access and an `Accessible.name`.
+2. Add a worker function (`crates/ui/src/worker.rs`) if the feature can
+   block, plus a `MenuAction`/view hook in `crates/ui/src/app.rs`.
+3. Paint with existing helpers (`views/mod.rs` buttons, `shapes::chamfer`,
+   `paint_tracked_text`) before creating a new primitive.
+4. Wire keyboard access and a text alternative for icon-only controls.
 5. Run `cargo fmt-all`, `cargo lint`, `cargo test-all`.
 6. Run the app on the live session and check list view, icon view, keyboard
    focus, and the narrow-window layout.
 
-## cxx-qt notes for this repo
+## egui notes for this repo
 
-- Build is **Cargo-only**. `build.rs` uses
-  `CxxQtBuilder::new_qml_module(QmlModule::new("Aperture")...)`; do not introduce
-  CMake.
-- Every Rust file with a `#[cxx_qt::bridge]` must be listed in
-  `crates/ui/build.rs` via `.files([...])`.
-- QML files are registered with `QmlFile`; `Theme.qml` and `Icons.qml` are
-  singletons. Any new uppercase QML file in the module becomes a component.
-- Resource paths are rooted at `qrc:/assets/...` (see `build.rs`).
-- `QAbstractListModel` overrides need the exact `#[cxx_override]` signatures
-  from `file_model.rs`/`archive_model.rs`; copy them rather than inventing new
-  ones.
-- Generated C++ lives in `target/`; never edit it.
+- Build is **Cargo-only**. `apps/aperture` is binding glue: it parses
+  the optional initial path and calls `aperture_ui::run()`; all UI
+  state and painting live in `crates/ui`.
+- eframe is **glow-only**: `default-features = false` plus
+  `glow`/`wayland`/`clipboard`/`default_fonts` in
+  `crates/ui/Cargo.toml`. Do not enable `wgpu` (binary size), and
+  think before re-enabling `accesskit`/`x11` (~5 MiB).
+- The window is frameless (`ViewportBuilder::with_decorations(false)`);
+  title-bar drag and window controls go through `ViewportCommand`.
+- egui 0.38: `eframe::App` is `logic()` (drain worker events, no
+  painting) + `ui(&mut Ui, &mut Frame)` (paint). `FontId` is not
+  `Copy`; helpers take `&FontId`. `Id::new` is deprecated in favour
+  of `Id::unique`.
+- Fonts are embedded with `include_bytes!` from `assets/fonts/`;
+  icons are embedded by `crates/ui/build.rs` from
+  `assets/icons/mdi/` (see `scripts/fetch-assets.py`).
+- Views paint with the immediate `Painter` and clipped child UIs;
+  only visible rows/cells are drawn (windowed list/grid). Repaint
+  requests must stop when animations settle (`anim.rs`).
 
-## QML style
+## UI style
 
-- Use `Theme` tokens for color, spacing, radius, type, and motion.
-- Prefer `Button`, `ItemDelegate`, and `ListView` primitives over raw
-  `MouseArea` for focus and accessibility.
-- Use `qsTr()` for user-facing strings.
-- Use `AppIcon { name: "..." }`; only curated MDI names exist. Add a name to
-  `scripts/fetch-assets.py`, rerun it, and commit the SVG. Never pass a file
-  URL as an icon source.
-- Keep bindings declarative. Use functions for user actions, not for state that
-  can be a binding.
-- Animations are 120–180 ms and must be disabled when `Theme.animations` is
-  false.
+- Use `Tokens` for color, spacing, type, and motion
+  (`crates/ui/src/theme.rs`, sourced from `aperture_core::Theme`).
+- Mix colours in Oklch (`color::mix`), never egui's gamma-space
+  lerp. Chamfered/square geometry via `shapes::chamfer`; tracked
+  text (`paint_tracked_text`) for the wordmark and section labels.
+- Sizes always go through `state::format_size` (thin-space units).
+- Animations are 120–180 ms, eased in `anim.rs`, and must be
+  disabled when `Settings.animations` is false.
 
 ## Visual checks
 
@@ -167,6 +171,6 @@ views and a narrow window (roughly 760 px wide).
 - `cargo check-all`, `cargo lint`, and `cargo test-all` pass.
 - New core logic has tests.
 - Keyboard-only path works for the change.
-- Accessible names exist for new controls.
+- Text alternatives exist for new icon-only controls.
 - Live screenshot checked when visuals changed.
 - Docs/roadmap updated if behavior or scope changed.

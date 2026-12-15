@@ -1,0 +1,323 @@
+//! Background work.
+//!
+//! Everything that can block — directory scans, file operations,
+//! device enumeration, image decode, archive listing — runs on
+//! `std::thread` workers and reports back over `mpsc` channels. The
+//! UI thread only drains channels and paints; it never calls `fs`.
+//!
+//! Scan protocol: a worker streams `Batch` chunks as the OS returns
+//! them (first paint does not wait for a slow volume), then sends one
+//! `Final` with the sorted listing once the scan completes. Every
+//! message carries the navigation generation; stale generations are
+//! discarded by the UI, so rapid navigation never waits on a stuck
+//! scan.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+
+use aperture_core::archive::ArchiveInfo;
+use aperture_core::listing::{DirectoryListing, DirectoryScanner, ListingOptions};
+use aperture_core::{Device, ListingEntry};
+
+#[derive(Debug)]
+pub enum ScanEvent {
+    Batch {
+        generation: u64,
+        entries: Vec<ListingEntry>,
+        names: Vec<u8>,
+        hidden_count: usize,
+        total_size: u64,
+        done: bool,
+    },
+    Final {
+        generation: u64,
+        listing: DirectoryListing,
+    },
+    Error {
+        generation: u64,
+        message: String,
+    },
+    /// The navigation target is a file, not a folder: the UI should
+    /// open it instead of showing a listing error.
+    File {
+        generation: u64,
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug)]
+pub enum TaskEvent {
+    Devices(Vec<Device>),
+    TrashEmpty(bool),
+    WatchChanged,
+    ImageLoaded {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    ImageInfo {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+    },
+    ArchiveLoaded {
+        path: PathBuf,
+        info: Option<ArchiveInfo>,
+        error: Option<String>,
+    },
+    /// Folder child counts for the completed listing (entry index →
+    /// visible child count), from the bounded background pass.
+    ItemCounts {
+        generation: u64,
+        counts: Vec<(usize, i32)>,
+    },
+    /// Classification of a path to open (from `FileEntry::from_path`
+    /// on a worker): kind flags without touching the UI thread.
+    Classified {
+        path: PathBuf,
+        is_dir: bool,
+        is_image: bool,
+        is_archive: bool,
+        is_executable: bool,
+        is_desktop: bool,
+    },
+    /// A filesystem operation finished. `refresh` reloads the current
+    /// folder quietly (the watcher would also catch most changes, but
+    /// an explicit reload keeps the UI honest on slow volumes).
+    OpDone {
+        label: String,
+        result: Result<String, String>,
+        refresh: bool,
+    },
+}
+
+pub fn spawn_scan(tx: Sender<ScanEvent>, generation: u64, path: PathBuf, options: ListingOptions) {
+    std::thread::spawn(move || {
+        if let Ok(metadata) = std::fs::metadata(&path)
+            && !metadata.is_dir()
+        {
+            let _ = tx.send(ScanEvent::File { generation, path });
+            return;
+        }
+        let mut scanner = match DirectoryScanner::open(&path, &options) {
+            Ok(scanner) => scanner,
+            Err(error) => {
+                let _ = tx.send(ScanEvent::Error {
+                    generation,
+                    message: error.to_string(),
+                });
+                return;
+            }
+        };
+        let mut entries: Vec<ListingEntry> = Vec::new();
+        let mut names: Vec<u8> = Vec::new();
+        loop {
+            let batch = scanner.next_batch(256);
+            let done = batch.done;
+            let BatchClone {
+                entries: batch_entries,
+                names: batch_names,
+                hidden_count,
+                total_size,
+                fingerprint,
+                errors,
+            } = BatchClone::from(batch);
+            // Accumulate for the final sorted listing.
+            let base = names.len() as u32;
+            for entry in &batch_entries {
+                let mut copied = *entry;
+                copied.name_start += base;
+                entries.push(copied);
+            }
+            names.extend_from_slice(&batch_names);
+            send_batch(
+                &tx,
+                ScanEvent::Batch {
+                    generation,
+                    entries: batch_entries,
+                    names: batch_names,
+                    hidden_count,
+                    total_size,
+                    done,
+                },
+            );
+            if done {
+                aperture_core::sort::sort_entries(
+                    &mut entries,
+                    &names,
+                    options.sort,
+                    options.ascending,
+                );
+                let _ = tx.send(ScanEvent::Final {
+                    generation,
+                    listing: DirectoryListing {
+                        path: path.clone(),
+                        entries,
+                        names,
+                        hidden_count,
+                        total_size,
+                        fingerprint,
+                    },
+                });
+                let _ = errors;
+                return;
+            }
+        }
+    });
+}
+
+fn send_batch(tx: &Sender<ScanEvent>, event: ScanEvent) {
+    let _ = tx.send(event);
+}
+
+/// Local copy of a batch's fields so the accumulator and the UI each
+/// get their own `names` arena without cloning twice.
+struct BatchClone {
+    entries: Vec<ListingEntry>,
+    names: Vec<u8>,
+    hidden_count: usize,
+    total_size: u64,
+    fingerprint: aperture_core::listing::ListingFingerprint,
+    errors: usize,
+}
+
+impl From<aperture_core::listing::ListingBatch> for BatchClone {
+    fn from(batch: aperture_core::listing::ListingBatch) -> Self {
+        Self {
+            entries: batch.entries,
+            names: batch.names,
+            hidden_count: batch.hidden_count,
+            total_size: batch.total_size,
+            fingerprint: batch.fingerprint,
+            errors: batch.errors,
+        }
+    }
+}
+
+pub fn spawn_classify(tx: Sender<TaskEvent>, path: PathBuf) {
+    std::thread::spawn(move || {
+        let classified = aperture_core::entry::FileEntry::from_path(&path).map(|entry| {
+            (
+                entry.is_dir,
+                entry.is_image(),
+                entry.is_archive(),
+                entry.kind == aperture_core::entry::FileKind::Executable,
+                entry.kind == aperture_core::entry::FileKind::Desktop,
+            )
+        });
+        let (is_dir, is_image, is_archive, is_executable, is_desktop) =
+            classified.unwrap_or((false, false, false, false, false));
+        let _ = tx.send(TaskEvent::Classified {
+            path,
+            is_dir,
+            is_image,
+            is_archive,
+            is_executable,
+            is_desktop,
+        });
+    });
+}
+
+/// Bounded folder-count pass for a completed listing. Runs entirely
+/// on the worker (`read_dir` only, no per-child stat).
+pub fn spawn_recount(
+    tx: Sender<TaskEvent>,
+    generation: u64,
+    folders: Vec<(usize, PathBuf)>,
+    show_hidden: bool,
+) {
+    std::thread::spawn(move || {
+        let mut counts = Vec::with_capacity(folders.len());
+        for (index, path) in &folders {
+            let count =
+                aperture_core::listing::item_count_bounded(path, show_hidden, &|| false, 4096);
+            if count >= 0 {
+                counts.push((*index, count));
+            }
+        }
+        let _ = tx.send(TaskEvent::ItemCounts { generation, counts });
+    });
+}
+
+pub fn spawn_devices(tx: Sender<TaskEvent>) {
+    std::thread::spawn(move || {
+        let _ = tx.send(TaskEvent::Devices(aperture_core::devices::devices()));
+    });
+}
+
+pub fn spawn_trash_empty(tx: Sender<TaskEvent>) {
+    std::thread::spawn(move || {
+        let _ = tx.send(TaskEvent::TrashEmpty(aperture_core::ops::trash_is_empty()));
+    });
+}
+
+/// Run a mutating core operation off-thread and report its result.
+pub fn spawn_op<F>(tx: Sender<TaskEvent>, label: &str, refresh: bool, work: F)
+where
+    F: FnOnce() -> Result<String, String> + Send + 'static,
+{
+    let label = label.to_owned();
+    std::thread::spawn(move || {
+        let result = work();
+        let _ = tx.send(TaskEvent::OpDone {
+            label,
+            result,
+            refresh,
+        });
+    });
+}
+
+/// Decode an image for the viewer off-thread, downscaled to fit
+/// 2048 px on the long side (the viewer can zoom past that, but a
+/// 12k-pixel decode held in memory is not worth it for a spike).
+pub fn spawn_image_load(tx: Sender<TaskEvent>, path: PathBuf) {
+    std::thread::spawn(move || {
+        let loaded = load_image_rgba(&path);
+        if let Some((width, height, rgba)) = loaded {
+            let _ = tx.send(TaskEvent::ImageLoaded {
+                path,
+                width,
+                height,
+                rgba,
+            });
+        }
+    });
+}
+
+fn load_image_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let image = image::ImageReader::open(path).ok()?.decode().ok()?;
+    let image = if image.width().max(image.height()) > 2048 {
+        image.thumbnail(2048, 2048)
+    } else {
+        image
+    };
+    let rgba = image.to_rgba8();
+    let (w, h) = (rgba.width(), rgba.height());
+    Some((w, h, rgba.into_raw()))
+}
+
+pub fn spawn_archive_load(tx: Sender<TaskEvent>, path: PathBuf) {
+    spawn_archive_load_pw(tx, path, None);
+}
+
+pub fn spawn_archive_load_pw(tx: Sender<TaskEvent>, path: PathBuf, password: Option<String>) {
+    std::thread::spawn(
+        move || match aperture_core::archive::list(&path, password.as_deref()) {
+            Ok(info) => {
+                let _ = tx.send(TaskEvent::ArchiveLoaded {
+                    path,
+                    info: Some(info),
+                    error: None,
+                });
+            }
+            Err(error) => {
+                let _ = tx.send(TaskEvent::ArchiveLoaded {
+                    path,
+                    info: None,
+                    error: Some(error.to_string()),
+                });
+            }
+        },
+    );
+}

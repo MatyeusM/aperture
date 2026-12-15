@@ -1,108 +1,47 @@
+//! Embed the curated MDI SVGs from `assets/icons/mdi/` at build time,
+//! mirroring the Qt build: only tracked assets ship, nothing is fetched.
+
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cxx_qt_build::{CxxQtBuilder, QResource, QResources, QmlFile, QmlModule};
-use qt_build_utils::QResourceFile;
-
-const BRIDGES: [&str; 8] = [
-    "src/app.rs",
-    "src/archive_model.rs",
-    "src/devices_model.rs",
-    "src/image_viewer.rs",
-    "src/places_model.rs",
-    "src/qml_debug.rs",
-    "src/tabs_model.rs",
-    "src/theme_bridge.rs",
-];
-
 fn main() {
-    println!("cargo::rerun-if-changed=qml");
-    println!("cargo::rerun-if-changed=assets");
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
+    let icons_dir = manifest.join("../../assets/icons/mdi");
+    println!("cargo:rerun-if-changed={}", icons_dir.display());
 
-    let mut files = Vec::new();
-    let mut singletons = Vec::new();
-    collect_qml(Path::new("qml"), &mut files, &mut singletons);
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    if let Ok(read) = fs::read_dir(&icons_dir) {
+        for entry in read.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "svg")
+                && let Some(name) = path.file_stem().and_then(|s| s.to_str())
+            {
+                entries.push((name.to_string(), path));
+            }
+        }
+    }
+    entries.sort();
 
-    let module = QmlModule::new("Aperture")
-        .qml_files(files)
-        .qml_files(singletons);
-
-    let has_icons = fs::read_dir("../../assets/icons/mdi")
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "svg"))
-        })
-        .unwrap_or(false);
-    assert!(
-        has_icons,
-        "MDI icons are missing. Run `python3 scripts/fetch-assets.py` before building."
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("out dir"));
+    let mut code = String::from(
+        "pub fn svg_for(name: &str) -> Option<&'static str> {\n    Some(match name {\n",
     );
-
-    let assets = collect_assets();
-    let resources = QResource::new().prefix("/").files(assets);
-
-    CxxQtBuilder::new_qml_module(module)
-        .files(BRIDGES)
-        .qrc_resources(QResources::new().resource(resources))
-        .build();
-}
-
-fn collect_qml(dir: &Path, files: &mut Vec<QmlFile>, singletons: &mut Vec<QmlFile>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_qml(&path, files, singletons);
-            continue;
-        }
-        if path.extension().and_then(|ext| ext.to_str()) != Some("qml") {
-            continue;
-        }
-        let name = path.file_name().unwrap().to_string_lossy();
-        println!("cargo::rerun-if-changed={}", path.display());
-        if matches!(
-            name.as_ref(),
-            "Theme.qml" | "Icons.qml" | "Paths.qml" | "IconMetrics.qml"
-        ) {
-            singletons.push(QmlFile::from(path).singleton(true));
-        } else {
-            files.push(QmlFile::from(path));
-        }
+    for (name, path) in &entries {
+        code.push_str(&format!(
+            "        {:?} => include_str!({:?}),\n",
+            name,
+            path.display().to_string()
+        ));
     }
-}
-
-fn collect_assets() -> Vec<QResourceFile> {
-    let mut files = Vec::new();
-    for root in ["../../assets/fonts", "../../assets/icons/mdi"] {
-        collect(Path::new(root), &mut files);
+    code.push_str("        _ => return None,\n    })\n}\n\npub const ICON_NAMES: &[&str] = &[");
+    for (name, _) in &entries {
+        code.push_str(&format!("{:?},", name));
     }
-    files
-        .into_iter()
-        .map(|path| {
-            let alias = path
-                .strip_prefix("../../")
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .into_owned();
-            QResourceFile::new(path).alias(alias)
-        })
-        .collect()
-}
+    code.push_str("];\n");
 
-fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect(&path, files);
-        } else {
-            println!("cargo::rerun-if-changed={}", path.display());
-            files.push(path);
-        }
-    }
+    let dest = out_dir.join("mdi_icons.rs");
+    fs::write(&dest, code).expect("write generated icons");
+    println!("cargo:rerun-if-changed={}", dest.display());
+    let _ = Path::new(&dest);
 }
