@@ -1,0 +1,194 @@
+//! Toasts, dialogs, popup menus, inline edits, drag/opening and
+//! hover-preview state, split from the parent `state` module;
+//! re-exported there.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use aperture_core::sort::SortKey;
+use eframe::egui::Pos2;
+
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub message: String,
+    pub error: bool,
+    pub expires: Instant,
+}
+
+impl Toast {
+    pub fn show(message: impl Into<String>, error: bool) -> Self {
+        let message = message.into();
+        let ttl = if error { 10_000 } else { 3_400 };
+        Self {
+            message,
+            error,
+            expires: Instant::now() + Duration::from_millis(ttl),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ConfirmAction {
+    DeletePermanent(Vec<PathBuf>),
+    EmptyTrash,
+}
+
+#[derive(Debug, Clone)]
+pub enum Dialog {
+    Confirm {
+        title: String,
+        message: String,
+        confirm_label: String,
+        danger: bool,
+        action: ConfirmAction,
+    },
+    /// Inline editors handle rename/new in the views; dialogs cover
+    /// the cases QML routes through `TextInputDialog`.
+    TextInput {
+        title: String,
+        label: String,
+        initial: String,
+        kind: TextDialogKind,
+    },
+    Properties {
+        path: PathBuf,
+    },
+    Shortcuts,
+}
+
+#[derive(Debug, Clone)]
+pub enum TextDialogKind {
+    Rename(PathBuf),
+    NewFolder,
+    NewFile,
+    ArchivePassword(PathBuf),
+}
+
+/// One popup-menu entry; `action` is executed after the click.
+#[derive(Debug, Clone)]
+pub struct MenuEntry {
+    pub label: String,
+    pub enabled: bool,
+    pub checked: bool,
+    pub action: MenuAction,
+}
+
+impl MenuEntry {
+    pub fn new(label: impl Into<String>, action: MenuAction) -> Self {
+        Self {
+            label: label.into(),
+            enabled: true,
+            checked: false,
+            action,
+        }
+    }
+    pub fn item(label: impl Into<String>, action: MenuAction) -> Self {
+        Self::new(label, action)
+    }
+    pub fn checkable(label: impl Into<String>, checked: bool, action: MenuAction) -> Self {
+        Self {
+            label: label.into(),
+            enabled: true,
+            checked,
+            action,
+        }
+    }
+    pub fn separator() -> Self {
+        Self {
+            label: String::new(),
+            enabled: false,
+            checked: false,
+            action: MenuAction::None,
+        }
+    }
+    pub fn is_separator(&self) -> bool {
+        self.label.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum MenuAction {
+    None,
+    Navigate(PathBuf),
+    CopyPath(PathBuf),
+    OpenTerminal(PathBuf),
+    OpenNewWindow(PathBuf),
+    SortBy(SortKey),
+    ToggleSortOrder,
+    SetTheme(aperture_core::settings::ThemeMode),
+    SetIconSize(u32),
+    ToggleHidden,
+    ToggleSidebar,
+    OpenRow(usize),
+    ExtractHere(PathBuf),
+    CopySelection(bool),
+    TrashSelection,
+    RestoreSelection,
+    DeletePermanentSelection,
+    RenameRow(usize),
+    CreateArchiveRow(usize),
+    CreateArchiveSelection,
+    NewFolder,
+    NewFile,
+    ShowProperties(PathBuf),
+    ShowShortcuts,
+    RestoreAllTrash,
+    EmptyTrash,
+    Paste,
+    SelectAll,
+    ClearSelection,
+}
+
+/// Inline text editing in the list/grid (rename, new folder/file).
+#[derive(Debug, Clone)]
+pub enum EditKind {
+    Rename(PathBuf),
+    NewFolder,
+    NewFile,
+}
+
+#[derive(Debug, Clone)]
+pub struct InlineEdit {
+    pub kind: EditKind,
+    pub text: String,
+    /// egui TextEdit id to focus on the next frame.
+    pub focus_requested: bool,
+}
+
+/// An in-progress drag of the current selection (list/grid views).
+/// `current` follows the pointer; `copy` was Ctrl at drag start.
+#[derive(Debug, Clone)]
+pub struct DragState {
+    pub paths: Vec<PathBuf>,
+    pub current: eframe::egui::Pos2,
+    pub copy: bool,
+    pub label: String,
+    pub icon: String,
+}
+
+/// A launch whose window has not appeared yet: drives the busy
+/// cursor and guards against re-activating the same path.
+#[derive(Debug, Clone)]
+pub struct OpeningState {
+    pub path: PathBuf,
+    pub started: Instant,
+}
+
+/// Large hover preview for an image/video entry (shown after a
+/// 2 s dwell, beside the cell). Video previews stream frames from
+/// an ffmpeg subprocess until `cancel` is set.
+pub struct HoverPreview {
+    pub path: PathBuf,
+    pub rect: eframe::egui::Rect,
+    pub texture: Option<eframe::egui::TextureHandle>,
+    pub size: (u32, u32),
+    pub loading: bool,
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+/// A popup menu anchored at a screen position.
+#[derive(Debug, Clone)]
+pub struct Popup {
+    pub pos: Pos2,
+    pub items: Vec<MenuEntry>,
+}

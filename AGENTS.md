@@ -12,6 +12,7 @@ cargo test-all            # workspace tests
 cargo check-all           # type-check every target
 cargo lint                # clippy with warnings denied
 cargo fmt-all             # format
+python3 scripts/check-file-lines.py   # 300-lines-of-code-per-file rule
 python3 scripts/fetch-assets.py   # refresh Rajdhani + curated MDI SVGs
 ./scripts/smoke.sh        # launch on the live session and capture a screenshot
 ```
@@ -27,9 +28,9 @@ egui views (crates/ui/src)  ──►  aperture-core
 
 - `crates/core` is pure Rust and must not depend on egui/eframe.
 - Views never call `std::fs`, `std::process`, or archive libraries directly.
-- Workers (`crates/ui/src/worker.rs`) run slow work on `std::thread`s and
-  report over `mpsc`; all state changes happen on the UI thread when the
-  events are drained.
+- Workers (`crates/ui/src/worker.rs` + `worker/` children) run slow work on
+  `std::thread`s and report over `mpsc`; all state changes happen on the UI
+  thread when the events are drained.
 - Put logic in core when it can be tested without a GUI. Add a unit test there.
 
 ## Where things live
@@ -107,13 +108,24 @@ egui views (crates/ui/src)  ──►  aperture-core
     and UI — `.desktop` files included — use the curated MDI set. A `.desktop`
     file's `Icon=` value is for launching only, never for display; never ask
     the system icon theme for a generic theme icon.
+15. **Max 300 lines of code per file.** Clippy cannot express this, so
+    `scripts/check-file-lines.py` gates it (wired into `just check`/`just
+    lint` and CI). Counting skips blank lines, comments (markers inside
+    strings/raw strings/char literals are not comments), and test code
+    (`#[cfg(test)]`/`#[test]` items). Scope is Rust under `apps/` and
+    `crates/`; vendored `patches/` is out of scope. A file over the limit
+    becomes a parent module plus child modules (keep type definitions in
+    the parent so children can still see parent privates; re-export the
+    children's public items from the parent so existing paths keep
+    working). Do not game the count by collapsing lines or moving code
+    into comments/strings.
 
 ## Adding a feature
 
 1. Add the smallest core API that expresses the operation, with an error type
    and a unit test.
-2. Add a worker function (`crates/ui/src/worker.rs`) if the feature can
-   block, plus a `MenuAction`/view hook in `crates/ui/src/app.rs`.
+2. Add a worker function (`crates/ui/src/worker/` children) if the feature
+   can block, plus a `MenuAction`/view hook in `crates/ui/src/app/`.
 3. Paint with existing helpers (`views/mod.rs` buttons, `shapes::chamfer`,
    `paint_tracked_text`) before creating a new primitive.
 4. Wire keyboard access and a text alternative for icon-only controls.
@@ -160,7 +172,7 @@ not reachable through eframe/winit public APIs). The patch is
 0.30.13; see emilk/egui#8805), vendored so the build is offline
 and reproducible. App code uses exactly two entry points:
 `winit::start_drag_files(paths, None)` in
-`crates/ui/src/views/browser.rs` (`start_external_drag`) and
+`crates/ui/src/views/browser/drag.rs` (`start_external_drag`) and
 egui's `raw.dropped_files`/`hovered_files` for incoming drops.
 
 **Before removing it, check:**
@@ -235,6 +247,7 @@ views and a narrow window (roughly 760 px wide).
 ## Definition of done
 
 - `cargo check-all`, `cargo lint`, and `cargo test-all` pass.
+- `python3 scripts/check-file-lines.py` passes (≤300 lines of code/file).
 - New core logic has tests.
 - Keyboard-only path works for the change.
 - Text alternatives exist for new icon-only controls.

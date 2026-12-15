@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # System libraries eframe's glow/Wayland build needs.
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libgl1-mesa-dev libudev-dev
+
+      # Reads rust-toolchain.toml (stable + rustfmt + clippy).
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: File-size rule (max 300 lines of code per Rust file)
+        run: python3 scripts/check-file-lines.py
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (warnings denied)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace
