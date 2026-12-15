@@ -396,6 +396,8 @@ impl ApertureApp {
         }
 
         let caret = self.selection.caret;
+        let mut start_external = false;
+        let window_rect = ui.max_rect();
         for vi in first..(first + visible_rows).min(count) {
             let Some(ei) = self.entry_at_visible(vi) else {
                 break;
@@ -544,6 +546,15 @@ impl ApertureApp {
             {
                 drag.current = pos;
             }
+            if self.drag.is_some()
+                && ui.ctx().input(|i| {
+                    i.pointer
+                        .hover_pos()
+                        .is_none_or(|pos| !window_rect.contains(pos))
+                })
+            {
+                start_external = true;
+            }
             if resp.drag_stopped_by(PointerButton::Primary) {
                 self.finish_drag(ui.ctx());
             }
@@ -567,6 +578,9 @@ impl ApertureApp {
             }
         }
 
+        if start_external {
+            self.start_external_drag();
+        }
         self.paint_drag_ghost(ui, painter);
 
         // Phantom row for new folder/file.
@@ -682,6 +696,8 @@ impl ApertureApp {
         }
 
         let caret = self.selection.caret;
+        let mut start_external = false;
+        let window_rect = ui.max_rect();
         for row_i in first_row..(first_row + visible_rows).min(rows) {
             for col in 0..cols {
                 let vi = row_i * cols + col;
@@ -813,6 +829,15 @@ impl ApertureApp {
                 {
                     drag.current = pos;
                 }
+                if self.drag.is_some()
+                    && ui.ctx().input(|i| {
+                        i.pointer
+                            .hover_pos()
+                            .is_none_or(|pos| !window_rect.contains(pos))
+                    })
+                {
+                    start_external = true;
+                }
                 if resp.drag_stopped_by(PointerButton::Primary) {
                     self.finish_drag(ui.ctx());
                 }
@@ -858,6 +883,9 @@ impl ApertureApp {
             }
         }
 
+        if start_external {
+            self.start_external_drag();
+        }
         self.paint_drag_ghost(ui, painter);
 
         // Phantom cell for new folder/file.
@@ -1117,6 +1145,22 @@ impl ApertureApp {
                 ));
             }
         }
+    }
+
+    /// Hand the drag to the compositor as a native Wayland data drag
+    /// (patched winit's `start_drag_files`, see workspace
+    /// `[patch.crates-io]`): the internal drag state ends here and
+    /// the compositor owns the pointer until drop/cancel.
+    fn start_external_drag(&mut self) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        let paths: Vec<String> = drag
+            .paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        winit::start_drag_files(paths, None);
     }
 
     fn paint_drag_ghost(&mut self, ui: &eframe::egui::Ui, painter: &eframe::egui::Painter) {
