@@ -60,6 +60,8 @@ pub struct ApertureApp {
     pub selection: Selection,
     pub drag: Option<crate::state::DragState>,
     pub opening: Option<crate::state::OpeningState>,
+    /// An OS file drag hovers over the window (drop highlight).
+    pub drop_hover: bool,
     pub scroll: Scroll,
     pub view_params: Option<ViewParams>,
     /// Screen rect of the caret row/cell from the last paint (context
@@ -174,6 +176,7 @@ impl ApertureApp {
             selection: Selection::default(),
             drag: None,
             opening: None,
+            drop_hover: false,
             scroll: Scroll::new(),
             view_params: None,
             caret_rect: None,
@@ -1371,6 +1374,27 @@ impl eframe::App for ApertureApp {
             }
         }
         self.drain_events(ctx);
+        // Incoming OS file drops (delivered on Xwayland; winit has
+        // none on native Wayland): copy into the current folder.
+        self.drop_hover = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        if !dropped.is_empty()
+            && self.is_browser_active()
+            && !self.listing.path.as_os_str().is_empty()
+        {
+            let dest = self.listing.path.clone();
+            self.spawn_op("Copying…", true, move || {
+                aperture_core::ops::transfer(&dropped, &dest, false)
+                    .map(|created| format!("{} item(s) ready", created.len()))
+                    .map_err(|e| e.to_string())
+            });
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {

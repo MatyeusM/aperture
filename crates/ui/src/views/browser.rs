@@ -102,6 +102,21 @@ impl ApertureApp {
         }
 
         unsettled |= self.paint_content(ui, content, dt);
+        // OS drag hovering over the window: accent frame + label
+        // (Qt's dropHighlight), above the content.
+        if self.drop_hover {
+            let painter = ui.painter();
+            let frame_rect = content.shrink(4.0);
+            shapes::stroke_chamfer(painter, frame_rect, shapes::Cuts::NONE, 2.0, p.accent);
+            paint_text(
+                painter,
+                pos2(content.center().x, content.max.y - 24.0),
+                Align2::CENTER_CENTER,
+                "Release to copy",
+                &font(FONT_BASE, crate::theme::F_SEMIBOLD),
+                p.accent,
+            );
+        }
         unsettled |= self.paint_statusbar(ui, status_rect, dt);
         unsettled
     }

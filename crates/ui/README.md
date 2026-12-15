@@ -76,6 +76,9 @@ Known gaps vs the former Qt build:
   serial for eframe's surface). Releasing an in-app drag outside
   the window falls back to copying `text/uri-list` paths to the
   clipboard. In-app drags (move/copy between folders) work.
+  Incoming OS drops work: the window opens through Xwayland when
+  `$DISPLAY` is set (winit 0.30 has no file drops on Wayland), and
+  dropped files copy into the current folder.
 - Frameless resize handles (tiling-WM use is unaffected).
 - Hover image previews and full-name hover bubbles (only native
   tooltips on truncated names).
@@ -94,15 +97,18 @@ Known gaps vs the former Qt build:
 
 | | former Qt build | egui frontend |
 | --- | --- | --- |
-| Binary | 8.6 MiB | 21 MiB full features; **14.9 MiB shipped** |
+| Binary | 8.6 MiB | 21 MiB full features; **16.0 MiB shipped** |
 | Idle PSS (home) | 122.3 MiB | **38.4 MiB** (release) |
 | Idle RSS | 178.6 MiB | 90.3 MiB (release) |
 
-The shipped build drops eframe's `accesskit`, `x11` and
-`default_fonts` features (Wayland + glow only; re-enabling
-accesskit+x11 costs ~5 MiB) and embeds only the subsetted Rajdhani
-weights. At 14.9 MiB it is under the 15 MiB budget; what remains is
-eframe/winit/glow, resvg and the image decoders. Further size work
+The shipped build drops eframe's `accesskit` and `default_fonts`
+features (egui's bundled fonts are never used; `fonts.rs` audits
+for them) and embeds only the subsetted Rajdhani weights. It does
+enable the `x11` backend and opens through Xwayland when `$DISPLAY`
+is set, because winit 0.30 delivers no file drops on native
+Wayland (photocraft does the same); that costs ~1.2 MiB over the
+14.9 MiB native-only build, putting the binary at 16.0 MiB, over
+the old 15 MiB budget (temporarily waived). Further size work
 (build-time icon rasterization, smaller decoders,
 `opt-level = "s"` package overrides) is future work.
 
