@@ -4,6 +4,10 @@
 
 use std::path::PathBuf;
 
+use eframe::egui::{FontId, Painter};
+
+use crate::shapes;
+
 mod bar;
 mod menus;
 
@@ -79,5 +83,71 @@ pub fn build_crumbs(path: &str, home: &str) -> Vec<Crumb> {
         out
     } else {
         list
+    }
+}
+
+/// Shrink `crumbs` (in place) until their painted width fits
+/// `avail_w`: first collapse middle segments into a single
+/// ellipsis (keeping first + last), then elide the widest labels
+/// until the row fits. Without this, narrow windows paint
+/// breadcrumbs straight over the toolbar's right-side buttons
+/// (and the archive bar's Extract button). Each step strictly
+/// reduces the total width, so this always terminates; at
+/// degenerate widths labels elide to "" and only padding remains.
+pub fn fit_crumbs(
+    painter: &Painter,
+    crumbs: &mut Vec<Crumb>,
+    avail_w: f32,
+    sep_font: &FontId,
+    label_font: &FontId,
+) {
+    if avail_w <= 0.0 {
+        return;
+    }
+    let sep_w = shapes::text_width(painter, "›", sep_font);
+    let total = |cs: &[Crumb]| -> f32 {
+        cs.iter()
+            .map(|c| shapes::text_width(painter, &c.label, label_font) + 8.0)
+            .sum::<f32>()
+            + sep_w * cs.len().saturating_sub(1) as f32
+    };
+    while crumbs.len() > 2 && total(crumbs) > avail_w {
+        if crumbs.iter().any(|c| c.ellipsis) {
+            let idx = crumbs
+                .iter()
+                .skip(1)
+                .position(|c| !c.ellipsis)
+                .map_or(1, |i| i + 1);
+            crumbs.remove(idx);
+        } else {
+            crumbs[1] = Crumb {
+                label: "…".into(),
+                path: PathBuf::new(),
+                ellipsis: true,
+            };
+        }
+    }
+    while total(crumbs) > avail_w {
+        let Some((idx, widest)) = crumbs
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !c.ellipsis)
+            .map(|(i, c)| (i, shapes::text_width(painter, &c.label, label_font)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+        else {
+            break;
+        };
+        if widest <= 0.0 {
+            break;
+        }
+        let target = (widest - (total(crumbs) - avail_w)).max(0.0);
+        let elided = shapes::elide_right(painter, &crumbs[idx].label.clone(), label_font, target);
+        if elided == crumbs[idx].label {
+            // Already minimal for this segment; blank it so the
+            // loop makes progress instead of spinning.
+            crumbs[idx].label.clear();
+        } else {
+            crumbs[idx].label = elided;
+        }
     }
 }

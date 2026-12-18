@@ -1,16 +1,19 @@
 //! Archive tab painting: internal breadcrumbs and the entry list.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use eframe::egui::{Align2, Rect, Sense, pos2, vec2};
+use eframe::egui::{Align2, Rect, pos2, vec2};
 
 use crate::app::ApertureApp;
 use crate::shapes;
 use crate::theme::{F_MEDIUM, F_SEMIBOLD, FONT_BASE, FONT_SM, font};
 use crate::views::paint_text;
+use crate::views::toolbar::{Crumb, fit_crumbs};
 
 use super::VIEWER_BAR_H;
+
+mod list;
 
 impl ApertureApp {
     pub fn paint_archive(
@@ -54,7 +57,11 @@ impl ApertureApp {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Archive".into());
-        let mut segments: Vec<(String, String)> = vec![(root_label, String::new())];
+        let mut crumbs: Vec<Crumb> = vec![Crumb {
+            label: root_label,
+            path: PathBuf::new(),
+            ellipsis: false,
+        }];
         if !self.archive_dir.is_empty() {
             let mut acc = String::new();
             for part in self.archive_dir.split('/').filter(|s| !s.is_empty()) {
@@ -62,33 +69,63 @@ impl ApertureApp {
                     acc.push('/');
                 }
                 acc.push_str(part);
-                segments.push((part.to_owned(), acc.clone()));
+                crumbs.push(Crumb {
+                    label: part.to_owned(),
+                    path: PathBuf::from(&acc),
+                    ellipsis: false,
+                });
             }
         }
+        // Reserve the right cluster (format label, Extract,
+        // close) before painting: on narrow windows the crumbs
+        // collapse/elide instead of running underneath it (a long
+        // archive filename otherwise paints straight through the
+        // Extract button).
+        let right_reserve = if let Some(info) = &self.archive_info {
+            12.0 + 32.0
+                + 8.0
+                + 130.0
+                + 12.0
+                + shapes::text_width(painter, &info.format_label, &font(FONT_SM, F_MEDIUM))
+                + 12.0
+        } else {
+            12.0 + 32.0
+        };
+        let avail = (bar.max.x - right_reserve - x).max(0.0);
         let sep_font = font(FONT_BASE, F_SEMIBOLD);
-        for (i, (label, target)) in segments.iter().enumerate() {
-            if i > 0 {
-                let w = shapes::text_width(painter, "›", &sep_font);
-                paint_text(
-                    painter,
-                    pos2(x + w / 2.0, cy),
-                    Align2::CENTER_CENTER,
-                    "›",
-                    &sep_font,
-                    p.text_muted,
-                );
+        let label_font = font(FONT_BASE, F_SEMIBOLD);
+        if avail > 0.0 {
+            fit_crumbs(painter, &mut crumbs, avail, &sep_font, &label_font);
+            for (i, crumb) in crumbs.iter().enumerate() {
+                if i > 0 {
+                    let w = shapes::text_width(painter, "›", &sep_font);
+                    paint_text(
+                        painter,
+                        pos2(x + w / 2.0, cy),
+                        Align2::CENTER_CENTER,
+                        "›",
+                        &sep_font,
+                        p.text_muted,
+                    );
+                    x += w;
+                }
+                let is_last = i + 1 == crumbs.len();
+                let w = shapes::text_width(painter, &crumb.label, &label_font) + 8.0;
+                let btn = Rect::from_min_size(pos2(x, cy - 15.0), vec2(w, 30.0));
+                let color = if is_last {
+                    p.accent
+                } else if crumb.ellipsis {
+                    p.text_muted
+                } else {
+                    p.text
+                };
+                let resp = self.flat_text_button(ui, btn, &crumb.label, color, &label_font);
+                if resp.clicked() && !crumb.ellipsis {
+                    self.archive_dir = crumb.path.to_string_lossy().into_owned();
+                    self.archive_caret = None;
+                }
                 x += w;
             }
-            let is_last = i + 1 == segments.len();
-            let w = shapes::text_width(painter, label, &font(FONT_BASE, F_SEMIBOLD)) + 8.0;
-            let btn = Rect::from_min_size(pos2(x, cy - 15.0), vec2(w, 30.0));
-            let color = if is_last { p.accent } else { p.text };
-            let resp = self.flat_text_button(ui, btn, label, color, &font(FONT_BASE, F_SEMIBOLD));
-            if resp.clicked() {
-                self.archive_dir = target.clone();
-                self.archive_caret = None;
-            }
-            x += w;
         }
         // Right: format label, extract, close.
         let mut rx = bar.max.x - 12.0 - 32.0;
@@ -164,120 +201,7 @@ impl ApertureApp {
             }
             return false;
         }
-        let Some(listing) = self.archive_listing() else {
-            return false;
-        };
-        let row_h = 38.0;
-        let count = listing.entries.len();
-        let content_h = (count + 1) as f32 * row_h;
-        let mut unsettled = self.handle_wheel(ui, body, row_h, content_h);
-        let offset = self
-            .scroll
-            .px
-            .value()
-            .clamp(0.0, (content_h - body.height()).max(0.0));
-        let first = (offset / row_h).floor() as usize;
-        let visible_rows = (body.height() / row_h).ceil() as usize + 2;
-        let clipped_painter = painter.with_clip_rect(body);
-        let painter = &clipped_painter;
-        for i in 0..visible_rows {
-            let idx = first + i;
-            let Some(entry) = listing.entries.get(idx) else {
-                break;
-            };
-            let y = body.min.y + idx as f32 * row_h - offset;
-            let row = Rect::from_min_size(pos2(body.min.x, y), vec2(body.width(), row_h));
-            let is_caret = self.archive_caret == Some(idx);
-            let selected = is_caret;
-            if selected {
-                shapes::fill_rect(painter, row, p.selection);
-                shapes::fill_rect(
-                    painter,
-                    Rect::from_min_size(row.min, vec2(3.0, row_h)),
-                    p.accent,
-                );
-            }
-            let name = entry
-                .path
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or(&entry.path)
-                .to_owned();
-            let icon = if entry.is_dir {
-                "folder-outline"
-            } else {
-                archive_entry_icon(&name)
-            };
-            self.icons.paint(
-                painter,
-                ui.ctx(),
-                icon,
-                pos2(row.min.x + 18.0, row.center().y),
-                20.0,
-                p.text,
-            );
-            paint_text(
-                painter,
-                pos2(row.min.x + 36.0, row.center().y),
-                Align2::LEFT_CENTER,
-                &shapes::elide_right(
-                    painter,
-                    &name,
-                    &font(FONT_BASE, F_MEDIUM),
-                    (row.width() - 200.0).max(0.0),
-                ),
-                &font(FONT_BASE, F_MEDIUM),
-                p.text,
-            );
-            if !entry.is_dir {
-                paint_text(
-                    painter,
-                    pos2(row.max.x - 8.0, row.center().y),
-                    Align2::RIGHT_CENTER,
-                    &crate::state::format_size(entry.size),
-                    &font(FONT_BASE, F_MEDIUM),
-                    p.text_muted,
-                );
-            }
-            let resp = ui.interact(
-                row.intersect(body),
-                eframe::egui::Id::unique(("archive-row", idx)),
-                Sense::CLICK,
-            );
-            if resp.double_clicked() {
-                self.archive_caret = Some(idx);
-                let entry = listing.entries[idx].clone();
-                self.open_archive_entry(&entry);
-            } else if resp.clicked() {
-                self.archive_caret = Some(idx);
-            }
-        }
-        // Summary strip.
-        let summary_rect = Rect::from_min_size(
-            pos2(rect.min.x, rect.max.y - 30.0),
-            vec2(rect.width(), 30.0),
-        );
-        shapes::fill_rect(painter, summary_rect, p.surface);
-        let mut summary = listing.summary();
-        if let Some(info) = &self.archive_info
-            && info.unsafe_entries > 0
-        {
-            summary.push_str(&format!(
-                " · {} unsafe entries skipped",
-                info.unsafe_entries
-            ));
-        }
-        paint_text(
-            painter,
-            pos2(summary_rect.min.x + 12.0, summary_rect.center().y),
-            Align2::LEFT_CENTER,
-            &summary,
-            &font(FONT_SM, F_MEDIUM),
-            p.text_muted,
-        );
-        unsettled |= !self.scroll.px.settled();
-        unsettled
+        self.paint_archive_body(ui, rect, body)
     }
 }
 

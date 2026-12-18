@@ -13,7 +13,7 @@ use crate::state::{MenuAction, MenuEntry, Popup};
 use crate::theme::{F_MEDIUM, F_SEMIBOLD, FONT_BASE, FONT_XL, font};
 use crate::views::{child, paint_text};
 
-use super::{build_crumbs, is_path_like};
+use super::{build_crumbs, fit_crumbs, is_path_like};
 
 impl ApertureApp {
     pub fn open_path_editor(&mut self) {
@@ -81,7 +81,7 @@ impl ApertureApp {
         let right_buttons = 5.0 * btn + 4.0 * 12.0;
         let crumbs_rect = Rect::from_min_size(
             pos2(x, cy - 15.0),
-            vec2((rect.max.x - 8.0 - right_buttons - x).max(80.0), 30.0),
+            vec2((rect.max.x - 8.0 - right_buttons - x).max(0.0), 30.0),
         );
         self.paint_breadcrumbs(ui, crumbs_rect);
         x = rect.max.x - 8.0 - right_buttons;
@@ -205,14 +205,21 @@ impl ApertureApp {
             return;
         }
 
+        if rect.width() < 40.0 {
+            return;
+        }
         let painter = ui.painter();
-        let crumbs = build_crumbs(
+        let sep_font = font(FONT_XL, F_SEMIBOLD);
+        let label_font = font(FONT_BASE, F_SEMIBOLD);
+        let mut crumbs = build_crumbs(
             &self.listing.path.display().to_string(),
             &self.system.home_dir.display().to_string(),
         );
+        // Narrow windows: collapse/elide so the crumbs never
+        // paint over the view-toggle buttons on the right.
+        fit_crumbs(painter, &mut crumbs, rect.width(), &sep_font, &label_font);
         let last = crumbs.len().saturating_sub(1);
         let mut x = rect.min.x;
-        let sep_font = font(FONT_XL, F_SEMIBOLD);
         for (index, crumb) in crumbs.iter().enumerate() {
             if index > 0 {
                 let sep_w = shapes::text_width(painter, "›", &sep_font);
@@ -226,7 +233,6 @@ impl ApertureApp {
                 );
                 x += sep_w;
             }
-            let label_font = font(FONT_BASE, F_SEMIBOLD);
             let w = shapes::text_width(painter, &crumb.label, &label_font) + 8.0;
             let btn = Rect::from_min_size(pos2(x, rect.min.y), vec2(w, rect.height()));
             let is_last = index == last;
