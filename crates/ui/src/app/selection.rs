@@ -116,11 +116,10 @@ impl ApertureApp {
 
     // -- clipboard & operations ----------------------------------------
 
-    pub fn copy_selection(&mut self, cut: bool, ctx: &Context) {
-        let paths = self.visible_selected_paths();
-        if paths.is_empty() {
-            return;
-        }
+    /// Put `paths` on both clipboards: the OS text clipboard
+    /// (newline-joined, so other apps see the paths) and the
+    /// internal one `paste` consumes.
+    pub fn set_clipboard(&mut self, paths: Vec<PathBuf>, cut: bool, ctx: &Context) {
         ctx.copy_text(
             paths
                 .iter()
@@ -128,9 +127,17 @@ impl ApertureApp {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
-        let count = paths.len();
         self.clipboard = paths;
         self.clipboard_cut = cut;
+    }
+
+    pub fn copy_selection(&mut self, cut: bool, ctx: &Context) {
+        let paths = self.visible_selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let count = paths.len();
+        self.set_clipboard(paths, cut, ctx);
         self.toast = Some(crate::state::Toast::show(
             if cut {
                 format!("{count} item(s) cut — paste to move")

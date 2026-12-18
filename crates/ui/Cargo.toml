@@ -21,6 +21,9 @@ eframe = { version = "0.38", default-features = false, features = [
 # Direct winit dep (patched locally via [patch.crates-io] in the
 # workspace root) for `winit::start_drag_files` outgoing drags.
 winit = { version = "=0.30.13", default-features = false, features = ["wayland"] }
+# Cache dir for the archive-clipboard staging area (same root the
+# archive extraction cache uses).
+dirs = "7"
 # MDI glyphs are plain path SVGs; no text/raster-image support needed.
 resvg = { version = "0.51", default-features = false }
 # Image viewer decoding (plus future thumbnails).

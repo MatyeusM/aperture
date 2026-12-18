@@ -23,8 +23,8 @@ mod scan;
 mod tasks;
 
 pub use media::{
-    spawn_archive_load, spawn_archive_load_pw, spawn_image_load, spawn_preview_image,
-    spawn_preview_video,
+    spawn_archive_copy, spawn_archive_load, spawn_archive_load_pw, spawn_image_load,
+    spawn_preview_image, spawn_preview_video,
 };
 pub use scan::spawn_scan;
 pub use tasks::{
@@ -113,6 +113,15 @@ pub enum TaskEvent {
     /// can clear.
     WindowOpened {
         path: PathBuf,
+    },
+    /// An archive entry was copied out for the clipboard: staged
+    /// on-disk paths, ready to paste like any other clipboard.
+    ArchiveCopied {
+        paths: Vec<PathBuf>,
+    },
+    /// Archive copy (extraction/staging) failed.
+    ArchiveCopyFailed {
+        error: String,
     },
     /// A filesystem operation finished. `refresh` reloads the current
     /// folder quietly (the watcher would also catch most changes, but

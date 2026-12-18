@@ -175,6 +175,34 @@ fn probe_video_dims(path: &Path) -> Option<(u32, u32)> {
     Some((out_w, (out_h as u32).max(2)))
 }
 
+/// Copy one archive entry out for the clipboard (Ctrl+C in an
+/// archive tab): extract it via the archive cache, then copy the
+/// cached result into a dedicated staging directory so the
+/// clipboard holds ordinary on-disk paths the normal browser
+/// paste can consume — from any folder, after the archive tab is
+/// gone, and immune to archive-cache eviction. The staging dir
+/// is replaced wholesale on each copy. Blocking; worker thread.
+pub fn spawn_archive_copy(tx: Sender<TaskEvent>, archive: PathBuf, entry_path: String) {
+    std::thread::spawn(move || {
+        let result = archive_entry_to_clipboard(&archive, &entry_path);
+        let _ = tx.send(match result {
+            Ok(paths) => TaskEvent::ArchiveCopied { paths },
+            Err(error) => TaskEvent::ArchiveCopyFailed { error },
+        });
+    });
+}
+
+fn archive_entry_to_clipboard(archive: &Path, entry_path: &str) -> Result<Vec<PathBuf>, String> {
+    let cached = aperture_core::archive::extract_temporary(archive, entry_path, None)
+        .map_err(|e| e.to_string())?;
+    let staging = dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("aperture/archive-clipboard");
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    aperture_core::ops::transfer(&[cached], &staging, false).map_err(|e| e.to_string())
+}
+
 pub fn spawn_archive_load(tx: Sender<TaskEvent>, path: PathBuf) {
     spawn_archive_load_pw(tx, path, None);
 }

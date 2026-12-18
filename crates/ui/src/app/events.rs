@@ -229,6 +229,19 @@ impl ApertureApp {
                         self.archive_error = error;
                     }
                 }
+                TaskEvent::ArchiveCopied { paths } => {
+                    self.op_pending = None;
+                    let count = paths.len();
+                    self.set_clipboard(paths, false, ctx);
+                    self.toast = Some(Toast::show(
+                        format!("{count} item(s) copied — paste to place a copy"),
+                        false,
+                    ));
+                }
+                TaskEvent::ArchiveCopyFailed { error } => {
+                    self.op_pending = None;
+                    self.toast = Some(Toast::show(error, true));
+                }
                 TaskEvent::OpDone {
                     label,
                     result,

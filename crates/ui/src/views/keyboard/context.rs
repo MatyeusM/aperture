@@ -1,7 +1,7 @@
 //! Context-menu and archive-tab keys, split from the browser key
 //! routing in the parent module (same `ApertureApp` impl).
 
-use eframe::egui::{Context, Key};
+use eframe::egui::{Context, Event, Key};
 
 use crate::app::ApertureApp;
 
@@ -25,6 +25,18 @@ impl ApertureApp {
         if pressed(Key::Escape) {
             let active = self.active_tab;
             self.close_tab(active);
+            return;
+        }
+        // Ctrl+C copies the caret entry out of the archive (via
+        // extraction) onto the clipboard; Ctrl+V elsewhere then
+        // pastes it like any copied file. egui-winit translates
+        // Ctrl+C into Event::Copy (clipboard_shortcuts), so accept
+        // both, mirroring the browser handler.
+        let ctrl = ctx.input(|i| i.modifiers.ctrl);
+        let copy = (ctrl && pressed(Key::C))
+            || ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy)));
+        if copy {
+            self.copy_archive_caret();
             return;
         }
         if pressed(Key::Backspace) || (alt && pressed(Key::ArrowUp)) {

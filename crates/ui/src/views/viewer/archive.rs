@@ -36,6 +36,31 @@ impl ApertureApp {
         });
     }
 
+    /// Ctrl+C on the caret entry: extract it on a worker and put
+    /// the staged copy on the clipboard (see `spawn_archive_copy`),
+    /// so Ctrl+V in any browser folder pastes it like a normal
+    /// copied file. Guarded by `op_pending` so rapid repeats
+    /// cannot race the shared staging directory.
+    pub fn copy_archive_caret(&mut self) {
+        let Some(listing) = self.archive_listing() else {
+            return;
+        };
+        let Some(info) = &self.archive_info else {
+            return;
+        };
+        if self.op_pending.is_some() {
+            return;
+        }
+        let caret = self.archive_caret.unwrap_or(0);
+        let Some(entry) = listing.entries.get(caret) else {
+            return;
+        };
+        let archive_path = info.path.clone();
+        let entry_path = entry.path.clone();
+        self.op_pending = Some("Copying from archive…".into());
+        crate::worker::spawn_archive_copy(self.task_tx.clone(), archive_path, entry_path);
+    }
+
     pub fn archive_open_caret(&mut self) {
         let Some(listing) = self.archive_listing() else {
             return;
