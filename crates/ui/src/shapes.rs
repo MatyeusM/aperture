@@ -158,6 +158,26 @@ pub fn text_width(painter: &Painter, text: &str, font: &FontId) -> f32 {
         .x
 }
 
+/// Longest char prefix of `chars` whose measured width fits
+/// `budget`, by binary search over char indices. Searching chars
+/// (not bytes) guarantees progress on every iteration: with byte
+/// indices the boundary-adjusted midpoint can equal `lo`
+/// repeatedly (midpoint inside a multi-byte char), neither bound
+/// moves, and the search spins forever — the window-resize freeze
+/// on folders with multi-byte filenames at narrow widths.
+fn fitting_char_count<F: Fn(&[char]) -> f32>(chars: &[char], budget: f32, width: F) -> usize {
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if width(&chars[..mid]) <= budget {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
 /// Truncate `text` with a trailing ellipsis so it fits `max_width`.
 pub fn elide_right(painter: &Painter, text: &str, font: &FontId, max_width: f32) -> String {
     if max_width <= 0.0 {
@@ -172,28 +192,11 @@ pub fn elide_right(painter: &Painter, text: &str, font: &FontId, max_width: f32)
         return String::new();
     }
     let budget = max_width - ellipsis_w;
-    let mut lo = 0usize;
-    let mut hi = text.len();
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        // Char-boundary safe cut.
-        let mut cut = mid.min(text.len());
-        while cut > 0 && !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        if text_width(painter, &text[..cut], font) <= budget {
-            lo = cut;
-            if cut == text.len() {
-                break;
-            }
-        } else {
-            hi = cut.saturating_sub(1);
-        }
-        if lo >= text.len() {
-            break;
-        }
-    }
-    format!("{}…", &text[..lo.min(text.len())])
+    let chars: Vec<char> = text.chars().collect();
+    let count = fitting_char_count(&chars, budget, |prefix| {
+        text_width(painter, &prefix.iter().collect::<String>(), font)
+    });
+    format!("{}…", chars[..count].iter().collect::<String>())
 }
 
 /// Word-wrap `text` into at most two lines fitting `max_width`;
@@ -238,18 +241,15 @@ pub fn wrap_two_lines(painter: &Painter, text: &str, font: &FontId, max_width: f
 /// (at least one char, even if a single char already overflows).
 fn fitting_prefix_len(painter: &Painter, word: &str, font: &FontId, max_width: f32) -> usize {
     let chars: Vec<char> = word.chars().collect();
-    let mut lo = 1usize;
-    let mut hi = chars.len();
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let prefix: String = chars[..mid].iter().collect();
-        if text_width(painter, &prefix, font) <= max_width {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
+    if chars.is_empty() {
+        return 0;
     }
-    chars[..lo].iter().map(|c| c.len_utf8()).sum()
+    // At least one char, even if a single char already overflows.
+    let count = fitting_char_count(&chars, max_width, |prefix| {
+        text_width(painter, &prefix.iter().collect::<String>(), font)
+    })
+    .max(1);
+    chars[..count].iter().map(|c| c.len_utf8()).sum()
 }
 
 #[cfg(test)]
@@ -265,6 +265,20 @@ mod tests {
             pts.iter()
                 .all(|p| p.x >= 0.0 && p.x <= 20.0 && p.y >= 0.0 && p.y <= 10.0)
         );
+    }
+
+    #[test]
+    fn fitting_char_count_handles_multibyte() {
+        // Regression: the old byte-index search in `elide_right`
+        // spun forever on this shape — the midpoint fell inside
+        // 'ü', the boundary-adjusted cut equalled `lo`, and
+        // neither bound moved (window-resize freeze).
+        let chars: Vec<char> = "aübcdef".chars().collect();
+        let width = |prefix: &[char]| prefix.len() as f32 * 10.0;
+        assert_eq!(fitting_char_count(&chars, 25.0, width), 2);
+        assert_eq!(fitting_char_count(&chars, 0.0, width), 0);
+        assert_eq!(fitting_char_count(&chars, 1000.0, width), chars.len());
+        assert_eq!(fitting_char_count(&[], 25.0, width), 0);
     }
 
     #[test]
