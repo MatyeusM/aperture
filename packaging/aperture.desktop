@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Aperture
+GenericName=File Manager
+Comment=Keyboard-first file manager for Wayland
+Exec=aperture %F
+Icon=aperture
+Terminal=false
+Categories=System;FileTools;
+Keywords=file;manager;files;directory;
+MimeType=inode/directory;
+StartupWMClass=Aperture
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=aperture
+Icon=aperture

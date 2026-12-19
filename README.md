@@ -77,7 +77,9 @@ python3 scripts/check-file-lines.py   # ≤300 lines of code per Rust file
 ```
 
 `just` users can use the `justfile` instead. To install a release build into
-`~/.local/bin/aperture`:
+`~/.local/bin/aperture` (plus its desktop entry and icon into
+`~/.local/share/applications` and the hicolor icon theme, so launchers
+and "Open with" see it as a file manager):
 
 ```sh
 ./scripts/install-local.sh
