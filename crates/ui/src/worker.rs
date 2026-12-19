@@ -28,8 +28,16 @@ pub use media::{
 };
 pub use scan::spawn_scan;
 pub use tasks::{
-    spawn_classify, spawn_devices, spawn_op, spawn_open_watcher, spawn_recount, spawn_trash_empty,
+    spawn_classify, spawn_devices, spawn_folder_watcher, spawn_op, spawn_open_watcher,
+    spawn_recount, spawn_trash_empty,
 };
+
+/// Shared slot for the live folder-watcher handle. The watcher is
+/// created on a worker (registering it can block for seconds on a
+/// sleeping drive) and installed here generation-checked; see
+/// `spawn_folder_watcher`.
+pub type WatcherSlot =
+    std::sync::Arc<std::sync::Mutex<Option<aperture_core::watch::FolderWatcher>>>;
 
 #[derive(Debug)]
 pub enum ScanEvent {

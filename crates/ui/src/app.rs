@@ -13,7 +13,6 @@ use aperture_core::places::Place;
 use aperture_core::settings::{Settings, ThemeMode, ViewMode};
 use aperture_core::system::SystemInfo;
 use aperture_core::theme::Theme as CoreTheme;
-use aperture_core::watch::FolderWatcher;
 use eframe::egui::{self, Context, Rect, TextureHandle, Ui, Vec2};
 
 use crate::anim::{Animated, AnimatedRect, HoverFades};
@@ -85,7 +84,12 @@ pub struct ApertureApp {
     pub task_rx: Receiver<TaskEvent>,
     pub task_tx: std::sync::mpsc::Sender<TaskEvent>,
     pub generation: u64,
-    pub watcher: Option<FolderWatcher>,
+    /// Live folder watcher, installed from a worker into this
+    /// slot (creation can block on a sleeping drive; see
+    /// `worker::spawn_folder_watcher`). The generation counter
+    /// makes stale installs drop instead of going live.
+    pub watcher: crate::worker::WatcherSlot,
+    pub watcher_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 
     pub path_editing: bool,
     pub path_focus_pending: bool,

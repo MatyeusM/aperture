@@ -1,12 +1,11 @@
 //! Navigation, scanning lifecycle, filtering, and the watcher.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, atomic::Ordering};
 use std::time::Instant;
 
-use aperture_core::watch::FolderWatcher;
-
 use crate::state::{Listing, Selection};
-use crate::worker::{self, TaskEvent};
+use crate::worker;
 
 use super::{ApertureApp, normalized};
 
@@ -95,12 +94,25 @@ impl ApertureApp {
     }
 
     fn restart_watcher(&mut self, path: &Path) {
-        self.watcher = None;
-        let tx = self.task_tx.clone();
-        self.watcher = FolderWatcher::start(path, move |_batch| {
-            let _ = tx.send(TaskEvent::WatchChanged);
-        })
-        .ok();
+        // Drop the old watcher (non-blocking: dropping only sets
+        // its stop flag) and create the new one on a worker.
+        // Registering an inotify watch resolves the path in the
+        // kernel and can block for seconds on a sleeping drive;
+        // running it here froze navigation mid-flight and, at
+        // startup, delayed the first paint (and the window)
+        // until the restored path's drive answered. The loading
+        // state must paint immediately instead.
+        if let Ok(mut slot) = self.watcher.lock() {
+            *slot = None;
+        }
+        let generation = self.watcher_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        worker::spawn_folder_watcher(
+            self.task_tx.clone(),
+            Arc::clone(&self.watcher),
+            Arc::clone(&self.watcher_generation),
+            generation,
+            path.to_path_buf(),
+        );
     }
 
     pub fn set_filter(&mut self, filter: &str) {

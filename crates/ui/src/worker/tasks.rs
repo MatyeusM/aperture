@@ -2,9 +2,10 @@
 //! off-thread operations.
 
 use std::path::PathBuf;
-use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc::Sender};
 
-use super::TaskEvent;
+use super::{TaskEvent, WatcherSlot};
 
 pub fn spawn_classify(tx: Sender<TaskEvent>, path: PathBuf) {
     std::thread::spawn(move || {
@@ -48,6 +49,35 @@ pub fn spawn_recount(
             }
         }
         let _ = tx.send(TaskEvent::ItemCounts { generation, counts });
+    });
+}
+
+/// Create the folder watcher for `path` and install it into the
+/// shared slot, but only if `generation` is still the current
+/// watcher generation (rapid navigation supersedes slow starts;
+/// a superseded watcher drops here, stopping its thread).
+/// Registration resolves the path in the kernel
+/// (`inotify_add_watch`) and can block for seconds on a sleeping
+/// drive, so this must never run on the UI thread — at startup it
+/// delayed the very first paint until the drive answered.
+pub fn spawn_folder_watcher(
+    tx: Sender<TaskEvent>,
+    slot: WatcherSlot,
+    generation_counter: Arc<AtomicU64>,
+    generation: u64,
+    path: PathBuf,
+) {
+    std::thread::spawn(move || {
+        let watcher = aperture_core::watch::FolderWatcher::start(&path, move |_batch| {
+            let _ = tx.send(TaskEvent::WatchChanged);
+        })
+        .ok();
+        if generation_counter.load(Ordering::SeqCst) == generation
+            && let Ok(mut slot) = slot.lock()
+            && generation_counter.load(Ordering::SeqCst) == generation
+        {
+            *slot = watcher;
+        }
     });
 }
 
