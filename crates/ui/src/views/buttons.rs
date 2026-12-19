@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    Align2, Color32, FontId, Id, Painter, Pos2, Rect, Response, Sense, Stroke, Ui, vec2,
+    Align2, Color32, CursorIcon, FontId, Id, Painter, Pos2, Rect, Response, Sense, Stroke, Ui, vec2,
 };
 
 use super::paint_text;
@@ -69,6 +69,9 @@ impl ApertureApp {
         self.icons
             .paint(painter, ui.ctx(), icon, rect.center(), icon_px, icon_tint);
         let response = ui.interact(rect, Id::unique(("icon-btn", label)), Sense::CLICK);
+        if enabled {
+            response.clone().on_hover_cursor(CursorIcon::PointingHand);
+        }
         if enabled && !label.is_empty() {
             response.clone().on_hover_text(label.to_owned());
         }
@@ -137,7 +140,11 @@ impl ApertureApp {
             &font(FONT_BASE, crate::theme::F_SEMIBOLD),
             text_color,
         );
-        ui.interact(rect, Id::unique(("text-btn", label)), Sense::CLICK)
+        let response = ui.interact(rect, Id::unique(("text-btn", label)), Sense::CLICK);
+        if enabled {
+            response.clone().on_hover_cursor(CursorIcon::PointingHand);
+        }
+        response
     }
 
     /// Flat accent text button (breadcrumbs, chip actions).
@@ -178,11 +185,13 @@ impl ApertureApp {
             font_id,
             color,
         );
-        ui.interact(
+        let response = ui.interact(
             rect,
             Id::unique(("flat-btn", label, rect.min.x as i32, rect.min.y as i32)),
             Sense::CLICK,
-        )
+        );
+        response.clone().on_hover_cursor(CursorIcon::PointingHand);
+        response
     }
 
     pub fn medium_font(&self, size: f32) -> FontId {

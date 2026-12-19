@@ -216,6 +216,8 @@ impl ApertureApp {
                 continue;
             }
             let resp = child_ui.interact(clipped, Id::unique(("row", vi)), Sense::click_and_drag());
+            resp.clone()
+                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
             if truncated_name(painter, &name, &name_font, row, name_x) {
                 resp.clone().on_hover_text(name.clone());
             }

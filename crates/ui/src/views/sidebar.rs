@@ -103,6 +103,8 @@ impl ApertureApp {
                 label_color,
             );
             let resp = ui.interact(row, Id::unique(("place", &place.id)), Sense::CLICK);
+            resp.clone()
+                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
             if resp.clicked() {
                 let place = place.clone();
                 self.execute_menu_action(MenuAction::Navigate(place.path.clone()), ui.ctx());
@@ -209,6 +211,8 @@ impl ApertureApp {
                 );
             }
             let resp = ui.interact(row, Id::unique(("device", &device.id)), Sense::CLICK);
+            resp.clone()
+                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
             if resp.clicked() {
                 let path = device.path.clone();
                 self.execute_menu_action(MenuAction::Navigate(path), ui.ctx());

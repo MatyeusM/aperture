@@ -237,6 +237,8 @@ impl ApertureApp {
             // last-registered (topmost) widget, so the × must come
             // after the full-tab interact or it never sees clicks.
             let resp = ui.interact(rect, Id::unique(("tab", index)), Sense::CLICK);
+            resp.clone()
+                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
             if resp.clicked() {
                 activate_index = Some(index);
             }

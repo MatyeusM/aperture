@@ -100,6 +100,8 @@ impl ApertureApp {
                 eframe::egui::Id::unique(("archive-row", idx)),
                 Sense::CLICK,
             );
+            resp.clone()
+                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
             if resp.double_clicked() {
                 self.archive_caret = Some(idx);
                 let entry = listing.entries[idx].clone();

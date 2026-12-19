@@ -124,6 +124,10 @@ impl ApertureApp {
                 vec2(menu_rect.width() - 2.0, 30.0),
             );
             let resp = ui.interact(row, Id::unique(("popup-item", index)), Sense::CLICK);
+            if item.enabled {
+                resp.clone()
+                    .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
+            }
             if resp.clicked() && item.enabled {
                 chosen = Some(index);
             }

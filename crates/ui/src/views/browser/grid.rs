@@ -208,6 +208,8 @@ impl ApertureApp {
                 }
                 let resp =
                     child_ui.interact(clipped, Id::unique(("cell", vi)), Sense::click_and_drag());
+                resp.clone()
+                    .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
                 let modifiers = ui.ctx().input(|i| i.modifiers);
                 if resp.drag_started_by(PointerButton::Primary) {
                     let pos = pointer.unwrap_or(cell.center());
