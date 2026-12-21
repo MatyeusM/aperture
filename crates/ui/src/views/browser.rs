@@ -12,6 +12,7 @@ mod drag;
 mod edit;
 mod grid;
 mod list;
+mod opchips;
 mod page;
 mod scroll;
 

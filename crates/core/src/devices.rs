@@ -190,7 +190,7 @@ fn unescape_mount(text: &str) -> String {
 }
 
 #[cfg(unix)]
-fn statfs_spaces(mount: &Path) -> Option<(u64, u64)> {
+pub(crate) fn statfs_spaces(mount: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let c_path = std::ffi::CString::new(mount.as_os_str().as_bytes()).ok()?;
     let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -204,7 +204,7 @@ fn statfs_spaces(mount: &Path) -> Option<(u64, u64)> {
 }
 
 #[cfg(not(unix))]
-fn statfs_spaces(_mount: &Path) -> Option<(u64, u64)> {
+pub(crate) fn statfs_spaces(_mount: &Path) -> Option<(u64, u64)> {
     None
 }
 

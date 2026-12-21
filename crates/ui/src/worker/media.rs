@@ -182,12 +182,12 @@ fn probe_video_dims(path: &Path) -> Option<(u32, u32)> {
 /// paste can consume — from any folder, after the archive tab is
 /// gone, and immune to archive-cache eviction. The staging dir
 /// is replaced wholesale on each copy. Blocking; worker thread.
-pub fn spawn_archive_copy(tx: Sender<TaskEvent>, archive: PathBuf, entry_path: String) {
+pub fn spawn_archive_copy(tx: Sender<TaskEvent>, id: u64, archive: PathBuf, entry_path: String) {
     std::thread::spawn(move || {
         let result = archive_entry_to_clipboard(&archive, &entry_path);
         let _ = tx.send(match result {
-            Ok(paths) => TaskEvent::ArchiveCopied { paths },
-            Err(error) => TaskEvent::ArchiveCopyFailed { error },
+            Ok(paths) => TaskEvent::ArchiveCopied { id, paths },
+            Err(error) => TaskEvent::ArchiveCopyFailed { id, error },
         });
     });
 }

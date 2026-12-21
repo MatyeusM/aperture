@@ -1,13 +1,11 @@
 //! Image viewer tab: fit/zoom/pan canvas and prev/next stepping.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use eframe::egui::{
     Align2, Color32, Event, PointerButton, Pos2, Rect, Sense, TextureId, pos2, vec2,
 };
-
-use aperture_core::entry::FileKind;
 
 use crate::app::ApertureApp;
 use crate::shapes;
@@ -16,70 +14,13 @@ use crate::views::paint_text;
 
 use super::VIEWER_BAR_H;
 
-/// Furthest zoom-in. The furthest zoom-out is the fit scale (see
-/// [`viewer_zoom_min`]), never a fixed floor.
-const VIEWER_ZOOM_MAX: f32 = 16.0;
+mod step;
+mod zoom;
 
-/// Smallest allowed zoom for a given fit scale: the fit scale
-/// itself, capped at 1.0 so that 100% is always inside the zoom
-/// range even for images smaller than the pane (whose fit scale
-/// would otherwise upscale past actual size).
-fn viewer_zoom_min(fit: f32) -> f32 {
-    fit.min(1.0)
-}
-
-/// Clamp `next` into `[viewer_zoom_min(fit), VIEWER_ZOOM_MAX]`,
-/// landing exactly on 1.0 when a step crosses 100% so actual size
-/// is reachable by continuous wheel/keyboard zoom, not only by
-/// the double-click toggle.
-fn viewer_zoom_clamp(fit: f32, prev: f32, next: f32) -> f32 {
-    let clamped = next.clamp(viewer_zoom_min(fit), VIEWER_ZOOM_MAX);
-    if (prev - 1.0) * (next - 1.0) < 0.0 {
-        1.0
-    } else {
-        clamped
-    }
-}
+use zoom::viewer_zoom_clamp;
 
 impl ApertureApp {
     // -- image viewer --------------------------------------------------
-
-    fn viewer_images(&self) -> Vec<PathBuf> {
-        let Some(path) = &self.viewer_path else {
-            return Vec::new();
-        };
-        let Some(parent) = path.parent() else {
-            return Vec::new();
-        };
-        if self.listing.path != parent {
-            return Vec::new();
-        }
-        (0..self.visible_count())
-            .filter_map(|vi| {
-                (self.kind_at_visible(vi) == Some(FileKind::Image))
-                    .then(|| self.path_at_visible(vi))
-                    .flatten()
-            })
-            .collect()
-    }
-
-    pub fn viewer_step(&mut self, direction: i32) {
-        let images = self.viewer_images();
-        if images.is_empty() {
-            return;
-        }
-        let current = self
-            .viewer_path
-            .as_ref()
-            .and_then(|path| images.iter().position(|p| p == path))
-            .unwrap_or(0);
-        let next = (current as i32 + direction).rem_euclid(images.len() as i32) as usize;
-        let path = images[next].clone();
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.kind = crate::state::TabKind::Image(path.clone());
-        }
-        self.load_viewer_image(path);
-    }
 
     fn viewer_fit_scale(&self, canvas: Rect) -> f32 {
         let (w, h) = self.viewer_size;
@@ -135,7 +76,11 @@ impl ApertureApp {
         let btn = 32.0;
         let mut x = bar.min.x + 12.0;
         let images = self.viewer_images();
-        let nav_enabled = images.len() > 1;
+        let nav_enabled = images.len() > 1
+            || self
+                .viewer_archive
+                .as_ref()
+                .is_some_and(|ctx| ctx.images.len() > 1);
         for (icon, label, dir) in [
             ("chevron-left", "Previous image", -1),
             ("chevron-right", "Next image", 1),
@@ -333,43 +278,5 @@ impl ApertureApp {
     pub fn viewer_zoom_step(&mut self, canvas_hint: Rect, factor: f32) {
         let scale = self.viewer_zoom_current(canvas_hint);
         self.apply_viewer_zoom(canvas_hint, scale, scale * factor, None);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fit_is_the_zoom_out_limit() {
-        // Large image fitting at 30%: cannot zoom out past fit.
-        assert_eq!(viewer_zoom_min(0.3), 0.3);
-        assert_eq!(viewer_zoom_clamp(0.3, 0.5, 0.2), 0.3);
-        assert_eq!(viewer_zoom_clamp(0.3, 0.3, 0.01), 0.3);
-    }
-
-    #[test]
-    fn hundred_percent_is_always_in_range() {
-        for fit in [0.01, 0.3, 0.99, 1.0, 1.5, 4.0] {
-            let min = viewer_zoom_min(fit);
-            assert!(min <= 1.0 && 1.0 <= VIEWER_ZOOM_MAX, "fit={fit}");
-            assert_eq!(viewer_zoom_clamp(fit, 1.0, 1.0), 1.0);
-        }
-        // Small image fitting at 250% still offers actual size.
-        assert_eq!(viewer_zoom_min(2.5), 1.0);
-        assert_eq!(viewer_zoom_clamp(2.5, 2.0, 0.5), 1.0);
-    }
-
-    #[test]
-    fn crossing_hundred_percent_lands_on_it() {
-        assert_eq!(viewer_zoom_clamp(0.3, 0.9, 1.1), 1.0);
-        assert_eq!(viewer_zoom_clamp(0.3, 1.1, 0.9), 1.0);
-        assert_eq!(viewer_zoom_clamp(0.3, 0.5, 0.8), 0.8);
-        assert_eq!(viewer_zoom_clamp(0.3, 1.5, 2.0), 2.0);
-    }
-
-    #[test]
-    fn zoom_in_limit_is_unchanged() {
-        assert_eq!(viewer_zoom_clamp(0.3, 15.0, 40.0), VIEWER_ZOOM_MAX);
     }
 }

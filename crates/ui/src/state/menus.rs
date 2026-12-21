@@ -15,6 +15,39 @@ pub struct Toast {
     pub expires: Instant,
 }
 
+/// One running background operation, shown as a persistent chip
+/// above the status bar until its completion event retires it.
+/// `job` (paste transfers) carries live progress atomics and the
+/// cancel flag; `cancellable` gates the chip's cancel button
+/// (cut/moves are never cancellable). `dest` (paste ops) makes
+/// the chip clickable through to the destination folder.
+pub struct ActiveOp {
+    pub id: u64,
+    pub label: String,
+    pub dest: Option<PathBuf>,
+    pub job: Option<std::sync::Arc<aperture_core::ops::Job>>,
+    pub cancellable: bool,
+}
+
+impl ActiveOp {
+    /// 0.0..=1.0 determinate progress, or -1.0 when unknown
+    /// (indeterminate sweep in the chip).
+    pub fn progress(&self) -> f64 {
+        self.job.as_ref().map_or(-1.0, |job| job.progress())
+    }
+}
+
+/// Image-stepping context for a viewer opened from an archive:
+/// the archive-internal image entries of that folder, in listing
+/// order. Left/Right in the viewer extracts the neighbouring
+/// entry instead of stepping the browser listing (whose path
+/// never matches the extracted cache files).
+pub struct ViewerArchive {
+    pub archive: PathBuf,
+    pub images: Vec<String>,
+    pub index: usize,
+}
+
 impl Toast {
     pub fn show(message: impl Into<String>, error: bool) -> Self {
         let message = message.into();

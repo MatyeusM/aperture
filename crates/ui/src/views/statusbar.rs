@@ -12,7 +12,7 @@ use crate::app::ApertureApp;
 use crate::shapes;
 use crate::state::MenuAction;
 use crate::state::{MenuEntry, Popup};
-use crate::theme::{FONT_BASE, FONT_SM, font};
+use crate::theme::{FONT_BASE, font};
 use crate::views::paint_text;
 
 pub const STATUS_H: f32 = 30.0;
@@ -80,53 +80,6 @@ impl ApertureApp {
         let p = self.tokens.palette;
         let painter = ui.painter();
         shapes::fill_rect(painter, rect, p.surface);
-
-        // Operation chip above the bar.
-        if let Some(label) = &self.op_pending {
-            let label = label.clone();
-            let font_id = font(FONT_SM, crate::theme::F_MEDIUM);
-            let text_w = shapes::text_width(painter, &label, &font_id);
-            let w = (text_w + 120.0 + 24.0).min(rect.width() - 24.0);
-            let chip = Rect::from_min_size(
-                pos2(rect.min.x + 12.0, rect.min.y - 34.0),
-                vec2(w.max(0.0), 34.0),
-            );
-            shapes::chamfer(
-                painter,
-                chip,
-                shapes::Cuts::toast(12.0),
-                p.surface_raised,
-                1.0,
-                p.border,
-            );
-            paint_text(
-                painter,
-                pos2(chip.min.x + 12.0, chip.center().y),
-                Align2::LEFT_CENTER,
-                &label,
-                &font_id,
-                p.text,
-            );
-            let bar = Rect::from_min_size(
-                pos2(chip.max.x - 12.0 - 120.0, chip.center().y - 2.0),
-                vec2(120.0, 4.0),
-            );
-            shapes::fill_rect(painter, bar, p.border);
-            // Indeterminate sweep.
-            let t = ui.ctx().input(|i| i.time) as f32;
-            let phase = (t / 0.9).fract();
-            let sw = 40.0;
-            let sx = bar.min.x - sw + phase * (bar.width() + sw);
-            shapes::fill_rect(
-                painter,
-                Rect::from_min_size(
-                    pos2(sx.max(bar.min.x), bar.min.y),
-                    vec2(sw.min(bar.max.x - sx.max(bar.min.x)).max(0.0), 4.0),
-                ),
-                p.accent,
-            );
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
-        }
 
         let cy = rect.center().y;
         let font_id = font(FONT_BASE, crate::theme::F_MEDIUM);

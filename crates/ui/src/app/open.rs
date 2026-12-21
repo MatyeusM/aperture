@@ -71,8 +71,8 @@ impl ApertureApp {
     fn spawn_launch(&mut self, path: PathBuf, kind: FileKind) {
         self.begin_opening(path.clone());
         let tx = self.task_tx.clone();
-        self.op_pending = Some("Opening…".into());
-        worker::spawn_op(tx, "", false, move || {
+        let id = self.register_op("Opening…", None, false, None);
+        worker::spawn_op(tx, id, "", false, move || {
             let result = if kind == FileKind::Desktop {
                 aperture_core::ops::open_external(&path)
             } else {
@@ -82,10 +82,11 @@ impl ApertureApp {
         });
     }
 
-    fn spawn_external(&mut self, path: PathBuf) {
+    pub(crate) fn spawn_external(&mut self, path: PathBuf) {
         self.begin_opening(path.clone());
         let tx = self.task_tx.clone();
-        worker::spawn_op(tx, "", false, move || {
+        let id = self.register_op("Opening…", None, false, None);
+        worker::spawn_op(tx, id, "", false, move || {
             aperture_core::ops::open_external(&path)
                 .map(|_| String::new())
                 .map_err(|e| e.to_string())

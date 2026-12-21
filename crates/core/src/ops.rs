@@ -13,7 +13,9 @@ pub use launch::{
     launch_executable, launch_executable_pid, open_external, open_in_new_instance,
     open_in_new_instance_pid, open_terminal, open_terminal_pid,
 };
-pub use transfer::{Job, transfer, transfer_with};
+pub use transfer::{
+    Job, available_space, transfer, transfer_planned, transfer_totals, transfer_with,
+};
 pub use trash::{
     delete_permanent, empty_trash, restore_all_trashed, restore_from_trash, trash, trash_is_empty,
 };

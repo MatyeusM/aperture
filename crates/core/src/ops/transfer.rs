@@ -9,6 +9,13 @@ use crate::error::FsError;
 
 use super::{resolved, taken, unique_path};
 
+mod copy;
+mod rename;
+
+use copy::copy_recursive;
+use rename::move_path;
+pub(super) use rename::remove_recursive;
+
 /// Shared progress state for one file operation. The worker updates the
 /// atomics; the Qt thread only reads them, so no filesystem work happens
 /// there.
@@ -58,12 +65,70 @@ pub fn transfer(
     transfer_with(sources, destination, move_items, &Job::default())
 }
 
-/// `transfer` with a progress/cancellation handle.
+/// File/byte totals for a transfer, by walking the sources
+/// (metadata only; symlinks count as one file with no bytes).
+/// Used for progress denominators and free-space preflight —
+/// run on a worker, never the UI thread.
+pub fn transfer_totals(sources: &[PathBuf]) -> (u64, u64) {
+    fn walk(path: &Path, files: &mut u64, bytes: &mut u64) {
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            return;
+        };
+        let kind = metadata.file_type();
+        if kind.is_symlink() {
+            *files += 1;
+        } else if kind.is_dir() {
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    walk(&entry.path(), files, bytes);
+                }
+            }
+        } else {
+            *files += 1;
+            if metadata.is_file() {
+                *bytes += metadata.len();
+            }
+        }
+    }
+    let (mut files, mut bytes) = (0u64, 0u64);
+    for source in sources {
+        walk(source, &mut files, &mut bytes);
+    }
+    (files, bytes)
+}
+
+/// Free bytes on the filesystem holding `path` (statvfs), or
+/// `None` where unsupported/unreadable. For copy preflight:
+/// refuse to start a copy the destination cannot hold.
+pub fn available_space(path: &Path) -> Option<u64> {
+    crate::devices::statfs_spaces(path).map(|(_, available)| available)
+}
+
+/// `transfer` with a progress/cancellation handle. Totals are
+/// measured here; use [`transfer_planned`] to reuse totals
+/// measured by a caller (e.g. its free-space preflight).
 pub fn transfer_with(
     sources: &[PathBuf],
     destination: &Path,
     move_items: bool,
     job: &Job,
+) -> Result<Vec<PathBuf>, FsError> {
+    transfer_planned(
+        sources,
+        destination,
+        move_items,
+        job,
+        transfer_totals(sources),
+    )
+}
+
+/// [`transfer_with`] with pre-measured `(files, bytes)` totals.
+pub fn transfer_planned(
+    sources: &[PathBuf],
+    destination: &Path,
+    move_items: bool,
+    job: &Job,
+    totals: (u64, u64),
 ) -> Result<Vec<PathBuf>, FsError> {
     if !destination.is_dir() {
         return Err(FsError::NotADirectory(destination.to_path_buf()));
@@ -71,17 +136,9 @@ pub fn transfer_with(
     // Reset so a reused Job cannot report the previous operation's counts.
     job.done.store(0, Ordering::Relaxed);
     job.bytes.store(0, Ordering::Relaxed);
-    job.total_bytes.store(0, Ordering::Relaxed);
-    job.total.store(sources.len() as i32, Ordering::Relaxed);
-    if !move_items {
-        let total: u64 = sources
-            .iter()
-            .filter_map(|source| fs::metadata(source).ok())
-            .filter(|metadata| metadata.is_file())
-            .map(|metadata| metadata.len())
-            .sum();
-        job.total_bytes.store(total as i64, Ordering::Relaxed);
-    }
+    job.total
+        .store(totals.0.min(i32::MAX as u64) as i32, Ordering::Relaxed);
+    job.total_bytes.store(totals.1 as i64, Ordering::Relaxed);
 
     let mut created = Vec::new();
     for source in sources {
@@ -131,205 +188,58 @@ pub fn transfer_with(
             }
             return Err(error);
         }
-        job.done.fetch_add(1, Ordering::Relaxed);
         created.push(target);
     }
     Ok(created)
 }
 
-/// Rename without ever replacing an existing destination. Plain
-/// `fs::rename` would silently overwrite a file created at the uniquified
-/// target after the check; `renameat2(RENAME_NOREPLACE)` makes the
-/// collision an error instead.
-#[cfg(unix)]
-fn rename_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let c_source = std::ffi::CString::new(source.as_os_str().as_bytes())
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in path"))?;
-    let c_target = std::ffi::CString::new(target.as_os_str().as_bytes())
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in path"))?;
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            c_source.as_ptr(),
-            libc::AT_FDCWD,
-            c_target.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[cfg(not(unix))]
-fn rename_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
-    if taken(target) {
-        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
-    }
-    fs::rename(source, target)
-}
-
-fn move_path(source: &Path, target: &Path, job: &Job) -> Result<(), FsError> {
-    match rename_no_replace(source, target) {
-        Ok(()) => Ok(()),
-        // EXDEV: source and target are on different filesystems; copy then
-        // remove. Only then — every other rename failure (permission,
-        // collision) must surface, not be retried as a copy that could
-        // partially succeed and then delete the source.
-        Err(error) if error.raw_os_error() == Some(libc_exdev()) => {
-            // Snapshot a regular file's identity before copying. If the
-            // source changed during the copy (another process appended
-            // after we read EOF), deleting it would lose that data:
-            // remove the copy and report the race instead. (Directory
-            // trees cannot be snapshotted this cheaply; the residual
-            // window there is documented in the audit.)
-            let before = fs::symlink_metadata(source).ok();
-            copy_recursive(source, target, job)?;
-            let unchanged = match &before {
-                Some(metadata) if metadata.is_file() => match fs::symlink_metadata(source) {
-                    Ok(now) => {
-                        now.len() == metadata.len()
-                            && now.modified().ok() == metadata.modified().ok()
-                    }
-                    Err(_) => false,
-                },
-                _ => true,
-            };
-            if !unchanged {
-                let _ = remove_recursive(target);
-                return Err(FsError::message(format!(
-                    "“{}” changed while moving; left in place",
-                    source.display()
-                )));
-            }
-            remove_recursive(source)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(FsError::AlreadyExists(target.to_path_buf()))
-        }
-        // Filesystems without renameat2 support: fall back to a checked
-        // rename if the target is still free.
-        Err(error) if matches!(error.raw_os_error(), Some(38) | Some(22)) => {
-            #[cfg(unix)]
-            {
-                if taken(target) {
-                    return Err(FsError::AlreadyExists(target.to_path_buf()));
-                }
-                fs::rename(source, target).map_err(|error| FsError::io(target, error))
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = error;
-                Err(FsError::io(target, error))
-            }
-        }
-        Err(error) => Err(FsError::io(target, error)),
-    }
-}
-
-#[cfg(unix)]
-fn libc_exdev() -> i32 {
-    libc::EXDEV
-}
-
-#[cfg(not(unix))]
-fn libc_exdev() -> i32 {
-    18
-}
-
-/// Try a filesystem reflink (CoW clone) of `reader`'s file into the
-/// freshly created empty `writer`. Returns false on any failure —
-/// unsupported filesystem, cross-device, read-only target — leaving
-/// both files untouched for the byte-copy fallback.
-#[cfg(unix)]
-fn try_reflink(reader: &fs::File, writer: &fs::File) -> bool {
-    use std::os::unix::io::AsRawFd;
-    // Linux FICLONE: clone the entire source file into the destination.
-    const FICLONE: libc::c_ulong = 0x4004_9409;
-    // SAFETY: both fds are valid open files for the call duration; the
-    // kernel copies no user memory beyond the fd values passed by pointer.
-    unsafe { libc::ioctl(writer.as_raw_fd(), FICLONE, reader.as_raw_fd()) == 0 }
-}
-
-#[cfg(not(unix))]
-fn try_reflink(_reader: &fs::File, _writer: &fs::File) -> bool {
-    false
-}
-
-fn copy_recursive(source: &Path, target: &Path, job: &Job) -> Result<(), FsError> {
-    if job.is_cancelled() {
-        return Err(FsError::message("Operation cancelled"));
-    }
-    let metadata = fs::symlink_metadata(source).map_err(|error| FsError::io(source, error))?;
-
-    if metadata.file_type().is_symlink() {
-        let link = fs::read_link(source).map_err(|error| FsError::io(source, error))?;
+    #[test]
+    fn totals_count_tree_files_and_bytes() {
+        let src = tempfile::tempdir().unwrap();
+        let sub = src.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(src.path().join("a.txt"), b"abc").unwrap();
+        fs::write(sub.join("b.bin"), b"12345").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(link, target).map_err(|error| FsError::io(target, error))?;
+        std::os::unix::fs::symlink("a.txt", src.path().join("link")).unwrap();
+        let (files, bytes) = transfer_totals(&[src.path().to_path_buf()]);
+        #[cfg(unix)]
+        assert_eq!((files, bytes), (3, 8));
         #[cfg(not(unix))]
-        fs::copy(source, target).map_err(|error| FsError::io(source, error))?;
-        return Ok(());
+        assert_eq!((files, bytes), (2, 8));
     }
 
-    if metadata.is_dir() {
-        fs::create_dir(target).map_err(|error| FsError::io(target, error))?;
-        for child in fs::read_dir(source).map_err(|error| FsError::io(source, error))? {
-            let child = child.map_err(|error| FsError::io(source, error))?;
-            let child_target = target.join(child.file_name());
-            copy_recursive(&child.path(), &child_target, job)?;
-        }
-        // Preserve the directory's own mode (a private 0700 folder must not
-        // silently become world-traversable under a 022 umask). Applied
-        // after copying children so a restrictive mode cannot block the
-        // copy itself.
-        fs::set_permissions(target, metadata.permissions())
-            .map_err(|error| FsError::io(target, error))?;
-        return Ok(());
+    #[test]
+    fn precancelled_transfer_copies_nothing() {
+        let src = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        fs::write(src.path().join("a.txt"), b"data").unwrap();
+        let job = Job::default();
+        job.cancelled.store(true, Ordering::Relaxed);
+        let result = transfer_with(&[src.path().join("a.txt")], dest.path(), false, &job);
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
     }
 
-    if !metadata.is_file() {
-        // FIFOs, sockets, and devices: `fs::copy` would block opening a
-        // FIFO or read /dev/zero forever, with cancellation unable to
-        // interrupt it. Refuse instead.
-        return Err(FsError::message(format!(
-            "Cannot copy the special file “{}”",
-            source.display()
-        )));
+    #[test]
+    fn available_space_reports_tempdir() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(available_space(dir.path()).is_some_and(|free| free > 0));
     }
 
-    // create_new: never truncate a file that appeared at the target after
-    // uniquification. Permissions are applied explicitly (the std copy
-    // would have preserved them, a bare create would not).
-    let mut reader = fs::File::open(source).map_err(|error| FsError::io(source, error))?;
-    let mut writer = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(target)
-        .map_err(|error| FsError::io(target, error))?;
-    // Reflink first (btrfs/xfs CoW clone): on supporting filesystems this
-    // turns the copy into a metadata operation and preserves sparseness.
-    // The ioctl either clones the whole file or fails without copying, so
-    // falling back to a byte copy from offset 0 is always safe.
-    let copied = if try_reflink(&reader, &writer) {
-        metadata.len()
-    } else {
-        std::io::copy(&mut reader, &mut writer).map_err(|error| FsError::io(target, error))?
-    };
-    drop(writer);
-    fs::set_permissions(target, metadata.permissions())
-        .map_err(|error| FsError::io(target, error))?;
-    job.bytes.fetch_add(copied as i64, Ordering::Relaxed);
-    Ok(())
-}
-
-pub(super) fn remove_recursive(path: &Path) -> Result<(), FsError> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| FsError::io(path, error))?;
-    if metadata.is_dir() && !metadata.file_type().is_symlink() {
-        fs::remove_dir_all(path).map_err(|error| FsError::io(path, error))
-    } else {
-        fs::remove_file(path).map_err(|error| FsError::io(path, error))
+    #[test]
+    fn completed_copy_reports_full_progress() {
+        let src = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        fs::write(src.path().join("a.bin"), vec![7u8; 4096]).unwrap();
+        let job = Job::default();
+        let created = transfer_with(&[src.path().join("a.bin")], dest.path(), false, &job).unwrap();
+        assert_eq!(created.len(), 1);
+        assert_eq!(job.progress(), 1.0);
+        assert_eq!(job.done.load(Ordering::Relaxed), 1);
     }
 }

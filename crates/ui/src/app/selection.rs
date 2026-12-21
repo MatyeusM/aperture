@@ -155,16 +155,45 @@ impl ApertureApp {
         let sources = self.clipboard.clone();
         let dest = self.listing.path.clone();
         let cut = self.clipboard_cut;
-        let tx = self.task_tx.clone();
-        self.op_pending = Some(if cut { "Moving…" } else { "Copying…" }.into());
-        worker::spawn_op(tx, if cut { "Moved" } else { "Copied" }, true, move || {
-            aperture_core::ops::transfer(&sources, &dest, cut)
-                .map(|created| format!("{} item(s) ready", created.len()))
-                .map_err(|e| e.to_string())
-        });
+        // Copies are cancellable (mid-file too, via the Job);
+        // moves are not — cancelling a move could strand a
+        // half-deleted source tree.
+        let job = std::sync::Arc::new(aperture_core::ops::Job::default());
+        let id = self.register_op(
+            if cut { "Moving…" } else { "Copying…" },
+            Some(dest.clone()),
+            !cut,
+            Some(job.clone()),
+        );
+        worker::spawn_transfer(
+            self.task_tx.clone(),
+            id,
+            if cut { "Moved" } else { "Copied" },
+            sources,
+            dest,
+            cut,
+            job,
+        );
         if cut {
             self.clipboard.clear();
             self.selection.paths.clear();
         }
+    }
+
+    /// Archive-copy completion: staged paths go on both
+    /// clipboards and the op chip retires.
+    pub(crate) fn on_archive_copied(&mut self, id: u64, paths: Vec<PathBuf>, ctx: &Context) {
+        self.remove_op(id);
+        let count = paths.len();
+        self.set_clipboard(paths, false, ctx);
+        self.toast = Some(crate::state::Toast::show(
+            format!("{count} item(s) copied — paste to place a copy"),
+            false,
+        ));
+    }
+
+    pub(crate) fn on_archive_copy_failed(&mut self, id: u64, error: String) {
+        self.remove_op(id);
+        self.toast = Some(crate::state::Toast::show(error, true));
     }
 }

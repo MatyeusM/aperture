@@ -28,9 +28,13 @@ pub use media::{
 };
 pub use scan::spawn_scan;
 pub use tasks::{
-    spawn_classify, spawn_devices, spawn_folder_watcher, spawn_op, spawn_open_watcher,
-    spawn_recount, spawn_trash_empty,
+    spawn_archive_open, spawn_classify, spawn_devices, spawn_folder_watcher, spawn_op,
+    spawn_open_watcher, spawn_recount, spawn_transfer, spawn_trash_empty,
 };
+
+/// Sentinel `OpDone` error for a user-cancelled transfer (kept
+/// out of band so it never collides with a real core message).
+pub(crate) const OP_CANCELLED: &str = "\u{1}cancelled";
 
 /// Shared slot for the live folder-watcher handle. The watcher is
 /// created on a worker (registering it can block for seconds on a
@@ -125,16 +129,34 @@ pub enum TaskEvent {
     /// An archive entry was copied out for the clipboard: staged
     /// on-disk paths, ready to paste like any other clipboard.
     ArchiveCopied {
+        id: u64,
         paths: Vec<PathBuf>,
     },
     /// Archive copy (extraction/staging) failed.
     ArchiveCopyFailed {
+        id: u64,
+        error: String,
+    },
+    /// An archive entry was extracted for opening: `path` is the
+    /// cached file, `is_image` decides internal viewer vs external.
+    ArchiveOpened {
+        id: u64,
+        archive: PathBuf,
+        entry_path: String,
+        path: PathBuf,
+        is_image: bool,
+    },
+    /// Archive entry extraction for opening failed.
+    ArchiveOpenFailed {
+        id: u64,
         error: String,
     },
     /// A filesystem operation finished. `refresh` reloads the current
     /// folder quietly (the watcher would also catch most changes, but
     /// an explicit reload keeps the UI honest on slow volumes).
+    /// `id` retires exactly that operation's status chip.
     OpDone {
+        id: u64,
         label: String,
         result: Result<String, String>,
         refresh: bool,

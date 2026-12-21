@@ -17,7 +17,9 @@ use eframe::egui::{self, Context, Rect, TextureHandle, Ui, Vec2};
 
 use crate::anim::{Animated, AnimatedRect, HoverFades};
 use crate::icons::IconCache;
-use crate::state::{Dialog, InlineEdit, Listing, Popup, Scroll, Selection, Tab, Toast};
+use crate::state::{
+    ActiveOp, Dialog, InlineEdit, Listing, Popup, Scroll, Selection, Tab, Toast, ViewerArchive,
+};
 use crate::theme::Tokens;
 use crate::worker::{ScanEvent, TaskEvent};
 
@@ -99,7 +101,11 @@ pub struct ApertureApp {
     pub dialog: Option<Dialog>,
     pub dialog_text: String,
     pub toast: Option<Toast>,
-    pub op_pending: Option<String>,
+    /// Running background operations (oldest first), each shown
+    /// as a persistent chip above the status bar until its
+    /// completion event retires it by id.
+    pub ops: Vec<ActiveOp>,
+    pub next_op_id: u64,
 
     pub clipboard: Vec<PathBuf>,
     pub clipboard_cut: bool,
@@ -117,6 +123,12 @@ pub struct ApertureApp {
     pub viewer_zoom: Option<f32>,
     pub viewer_pan: Vec2,
     pub viewer_loading: bool,
+    /// Stepping context when the current image came from an
+    /// archive (Left/Right extracts neighbouring entries).
+    pub viewer_archive: Option<ViewerArchive>,
+    /// A viewer step extraction is in flight: its completion
+    /// replaces the current image tab instead of opening a new one.
+    pub archive_step_pending: bool,
 
     // Archive tab.
     pub archive_loaded_path: Option<PathBuf>,

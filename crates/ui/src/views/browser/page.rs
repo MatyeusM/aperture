@@ -11,7 +11,7 @@ use aperture_core::settings::ViewMode;
 use crate::app::ApertureApp;
 use crate::shapes;
 use crate::state::EditKind;
-use crate::theme::{F_MEDIUM, F_SEMIBOLD, FONT_BASE, FONT_XL, font};
+use crate::theme::{F_MEDIUM, FONT_BASE, FONT_XL, font};
 use crate::views::paint_text;
 use crate::views::statusbar::STATUS_H;
 use crate::views::toolbar::TOOLBAR_H;
@@ -28,32 +28,6 @@ impl ApertureApp {
         // Toolbar.
         let toolbar_rect = Rect::from_min_size(rect.min, vec2(rect.width(), TOOLBAR_H));
         unsettled |= self.paint_toolbar(ui, toolbar_rect, dt);
-
-        // Loading rule under the toolbar (grey track always; accent
-        // sweep only while loading, after the 150 ms quiet window).
-        let painter = ui.painter();
-        let rule = Rect::from_min_size(
-            pos2(rect.min.x, rect.min.y + TOOLBAR_H),
-            vec2(rect.width(), 2.0),
-        );
-        shapes::fill_rect(painter, rule, p.border);
-        if self.listing.show_loading_bar() {
-            let t = ui.ctx().input(|i| i.time) as f32;
-            let sw = rule.width() / 3.0;
-            let phase = (t / 0.9).fract();
-            let sx = rule.min.x - sw + phase * (rule.width() + sw);
-            let visible = Rect::from_min_max(
-                pos2(sx.max(rule.min.x), rule.min.y),
-                pos2((sx + sw).min(rule.max.x), rule.max.y),
-            );
-            if visible.width() > 0.0 {
-                shapes::fill_rect(painter, visible, p.accent);
-            }
-            if self.tokens.animations {
-                ui.ctx().request_repaint_after(Duration::from_millis(16));
-            }
-            unsettled = true;
-        }
 
         // Middle: sidebar + content.
         let middle_top = rect.min.y + TOOLBAR_H + 2.0;
@@ -96,6 +70,57 @@ impl ApertureApp {
         }
 
         unsettled |= self.paint_content(ui, content, dt);
+        // Separator stack under the toolbar: the original
+        // loading rule is line zero — grey track always, accent
+        // sweep while a scan loads (after the 150 ms quiet
+        // window) — and doubles as the newest job's progress
+        // line when not scanning. Each additional still-open
+        // job spawns another separator line below it; jobs are
+        // determinate when they report progress, sweeping while
+        // indeterminate. (Which line is which job follows stack
+        // order; the toast rows carry the labels.)
+        let painter = ui.painter();
+        let mut seps: Vec<f64> = Vec::new();
+        if self.listing.show_loading_bar() {
+            seps.push(-1.0);
+        }
+        seps.extend(self.ops.iter().rev().map(|op| op.progress()));
+        if seps.is_empty() {
+            seps.push(-2.0); // idle: track only, no fill
+        }
+        let mut sep_y = rect.min.y + TOOLBAR_H;
+        for progress in seps {
+            let rule = Rect::from_min_size(pos2(rect.min.x, sep_y), vec2(rect.width(), 2.0));
+            shapes::fill_rect(painter, rule, p.border);
+            if progress >= 0.0 {
+                let fill_w = rule.width() * progress.clamp(0.0, 1.0) as f32;
+                if fill_w > 0.0 {
+                    shapes::fill_rect(
+                        painter,
+                        Rect::from_min_size(rule.min, vec2(fill_w, 2.0)),
+                        p.accent,
+                    );
+                }
+            } else if progress == -1.0 {
+                let t = ui.ctx().input(|i| i.time) as f32;
+                let sw = rule.width() / 3.0;
+                let phase = (t / 0.9).fract();
+                let sx = rule.min.x - sw + phase * (rule.width() + sw);
+                let visible = Rect::from_min_max(
+                    pos2(sx.max(rule.min.x), rule.min.y),
+                    pos2((sx + sw).min(rule.max.x), rule.max.y),
+                );
+                if visible.width() > 0.0 {
+                    shapes::fill_rect(painter, visible, p.accent);
+                }
+                if self.tokens.animations {
+                    ui.ctx().request_repaint_after(Duration::from_millis(16));
+                }
+                unsettled = true;
+            }
+            sep_y += 2.0;
+        }
+
         // OS drag hovering over the window: accent frame + label
         // (Qt's dropHighlight), above the content.
         if self.drop_hover {
@@ -174,9 +199,7 @@ impl ApertureApp {
         if self.listing.loaded && !self.listing.loading && self.visible_count() == 0 {
             unsettled |= self.paint_empty(ui, rect, dt);
         }
-        if self.listing.waiting_for_drive() {
-            unsettled |= self.paint_waiting(ui, rect, dt);
-        }
+        unsettled |= self.paint_op_chips(ui, rect);
         unsettled
     }
 
@@ -259,48 +282,6 @@ impl ApertureApp {
             {
                 self.toggle_hidden();
             }
-        }
-        false
-    }
-
-    fn paint_waiting(&mut self, ui: &mut eframe::egui::Ui, rect: Rect, _dt: Duration) -> bool {
-        let p = self.tokens.palette;
-        let painter = ui.painter();
-        let font_id = font(FONT_BASE, F_MEDIUM);
-        let label = "Waiting for drive…";
-        let text_w = shapes::text_width(painter, label, &font_id);
-        let w = text_w + 16.0 * 2.0 + 60.0;
-        let chip = Rect::from_min_size(
-            pos2(rect.max.x - 12.0 - w, rect.min.y + 12.0),
-            vec2(w, 40.0),
-        );
-        shapes::chamfer(
-            painter,
-            chip,
-            shapes::Cuts::toast(12.0),
-            p.surface_raised,
-            1.0,
-            p.border,
-        );
-        paint_text(
-            painter,
-            pos2(chip.min.x + 16.0, chip.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            &font_id,
-            p.text,
-        );
-        let cancel = Rect::from_min_size(
-            pos2(chip.max.x - 16.0 - 56.0, chip.center().y - 14.0),
-            vec2(56.0, 28.0),
-        );
-        let resp =
-            self.flat_text_button(ui, cancel, "Cancel", p.accent, &font(FONT_BASE, F_SEMIBOLD));
-        if resp.clicked() {
-            self.generation += 1; // discard the in-flight scan
-            self.listing.loading = false;
-            self.listing.streaming = false;
-            self.listing.load_started = None;
         }
         false
     }

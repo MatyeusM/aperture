@@ -129,8 +129,10 @@ pub fn spawn_trash_empty(tx: Sender<TaskEvent>) {
     });
 }
 
-/// Run a mutating core operation off-thread and report its result.
-pub fn spawn_op<F>(tx: Sender<TaskEvent>, label: &str, refresh: bool, work: F)
+/// Run a mutating core operation off-thread and report its result,
+/// tagged with the UI-registered op `id` so concurrent operations
+/// each retire their own status chip.
+pub fn spawn_op<F>(tx: Sender<TaskEvent>, id: u64, label: &str, refresh: bool, work: F)
 where
     F: FnOnce() -> Result<String, String> + Send + 'static,
 {
@@ -138,9 +140,80 @@ where
     std::thread::spawn(move || {
         let result = work();
         let _ = tx.send(TaskEvent::OpDone {
+            id,
             label,
             result,
             refresh,
         });
+    });
+}
+
+/// Run a paste transfer (copy or move) off-thread with progress
+/// and cancellation through the shared `Job` atomics (the UI
+/// reads them directly for its chip; no progress events needed).
+/// Copies preflight free space against the measured total and
+/// refuse to start when the destination cannot hold them.
+pub fn spawn_transfer(
+    tx: Sender<TaskEvent>,
+    id: u64,
+    label: &str,
+    sources: Vec<PathBuf>,
+    dest: PathBuf,
+    cut: bool,
+    job: std::sync::Arc<aperture_core::ops::Job>,
+) {
+    let label = label.to_owned();
+    std::thread::spawn(move || {
+        let totals = aperture_core::ops::transfer_totals(&sources);
+        let result = if !cut
+            && let Some(free) = aperture_core::ops::available_space(&dest)
+            && totals.1 > free
+        {
+            Err(format!(
+                "Not enough free space in {}: {} needed, {} free",
+                dest.display(),
+                crate::state::format_size(totals.1),
+                crate::state::format_size(free)
+            ))
+        } else {
+            match aperture_core::ops::transfer_planned(&sources, &dest, cut, &job, totals) {
+                Ok(created) => Ok(format!("{} item(s) ready", created.len())),
+                Err(_) if job.is_cancelled() => Err(super::OP_CANCELLED.to_owned()),
+                Err(error) => Err(error.to_string()),
+            }
+        };
+        let _ = tx.send(TaskEvent::OpDone {
+            id,
+            label,
+            result,
+            refresh: true,
+        });
+    });
+}
+
+/// Extract one archive entry and report it back classified
+/// (`is_image` decided here, off the UI thread), so the UI can
+/// open images in the internal viewer instead of externally.
+pub fn spawn_archive_open(tx: Sender<TaskEvent>, id: u64, archive: PathBuf, entry_path: String) {
+    std::thread::spawn(move || {
+        let event = match aperture_core::archive::extract_temporary(&archive, &entry_path, None) {
+            Ok(path) => {
+                let is_image = aperture_core::entry::FileEntry::from_path(&path)
+                    .map(|entry| entry.is_image())
+                    .unwrap_or(false);
+                TaskEvent::ArchiveOpened {
+                    id,
+                    archive,
+                    entry_path,
+                    path,
+                    is_image,
+                }
+            }
+            Err(error) => TaskEvent::ArchiveOpenFailed {
+                id,
+                error: error.to_string(),
+            },
+        };
+        let _ = tx.send(event);
     });
 }

@@ -11,6 +11,11 @@ use super::ApertureApp;
 
 impl ApertureApp {
     pub fn open_image_tab(&mut self, path: PathBuf) {
+        // Direct opens (browser, archive double-click) reset any
+        // archive-stepping context; on_archive_opened re-installs
+        // it afterwards when the image came from an archive.
+        self.viewer_archive = None;
+        self.archive_step_pending = false;
         if let Some(pos) = self
             .tabs
             .iter()

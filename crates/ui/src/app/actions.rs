@@ -14,8 +14,33 @@ impl ApertureApp {
     where
         F: FnOnce() -> Result<String, String> + Send + 'static,
     {
-        self.op_pending = Some(label.to_owned());
-        worker::spawn_op(self.task_tx.clone(), label, refresh, work);
+        let id = self.register_op(label, None, false, None);
+        worker::spawn_op(self.task_tx.clone(), id, label, refresh, work);
+    }
+
+    /// Register a running operation chip; returns its id, carried
+    /// by the completion event that retires it.
+    pub(crate) fn register_op(
+        &mut self,
+        label: &str,
+        dest: Option<PathBuf>,
+        cancellable: bool,
+        job: Option<std::sync::Arc<aperture_core::ops::Job>>,
+    ) -> u64 {
+        self.next_op_id += 1;
+        let id = self.next_op_id;
+        self.ops.push(crate::state::ActiveOp {
+            id,
+            label: label.to_owned(),
+            dest,
+            job,
+            cancellable,
+        });
+        id
+    }
+
+    pub(crate) fn remove_op(&mut self, id: u64) {
+        self.ops.retain(|op| op.id != id);
     }
 
     pub fn trash_selection(&mut self) {
@@ -67,7 +92,8 @@ impl ApertureApp {
             MenuAction::OpenTerminal(path) => {
                 self.begin_opening(path.clone());
                 let tx = self.task_tx.clone();
-                worker::spawn_op(tx, "", false, move || {
+                let id = self.register_op("Opening…", None, false, None);
+                worker::spawn_op(tx, id, "", false, move || {
                     aperture_core::ops::open_terminal(&path)
                         .map(|_| String::new())
                         .map_err(|e| e.to_string())
@@ -76,7 +102,8 @@ impl ApertureApp {
             MenuAction::OpenNewWindow(path) => {
                 self.begin_opening(path.clone());
                 let tx = self.task_tx.clone();
-                worker::spawn_op(tx, "", false, move || {
+                let id = self.register_op("Opening…", None, false, None);
+                worker::spawn_op(tx, id, "", false, move || {
                     aperture_core::ops::open_in_new_instance(&path)
                         .map(|_| String::new())
                         .map_err(|e| e.to_string())
@@ -110,15 +137,12 @@ impl ApertureApp {
             }
             MenuAction::OpenRow(vi) => self.open_row(vi),
             MenuAction::ExtractHere(path) => {
-                let tx = self.task_tx.clone();
-                self.op_pending = Some("Extracting…".into());
-                worker::spawn_op(tx, "Extracted", true, move || {
+                self.spawn_op("Extracting…", true, move || {
                     let dest = aperture_core::archive::default_extract_dir(&path);
                     aperture_core::archive::extract(&path, &dest, None)
                         .map(|report| report.summary())
                         .map_err(|e| e.to_string())
                 });
-                let _ = tx;
             }
             MenuAction::CopySelection(cut) => self.copy_selection(cut, ctx),
             MenuAction::TrashSelection => self.trash_selection(),
@@ -247,6 +271,44 @@ impl ApertureApp {
                         .map(|p| format!("Created {}", p.display()))
                         .map_err(|e| e.to_string())
                 });
+            }
+        }
+    }
+
+    /// Retire a finished operation: clears its chip, toasts the
+    /// outcome (cancelled transfers get their own message), and
+    /// refreshes-trash state for trash ops.
+    pub(crate) fn on_op_done(
+        &mut self,
+        id: u64,
+        label: String,
+        result: Result<String, String>,
+        refresh: bool,
+    ) {
+        self.remove_op(id);
+        match result {
+            Ok(msg) => {
+                if !msg.is_empty() {
+                    self.toast = Some(Toast::show(msg, false));
+                }
+                if refresh {
+                    self.reload_quiet();
+                }
+                if label == "Moving to trash…" || label == "Restoring…" {
+                    worker::spawn_trash_empty(self.task_tx.clone());
+                }
+            }
+            Err(msg) if msg == crate::worker::OP_CANCELLED => {
+                self.toast = Some(Toast::show("Copy cancelled", false));
+                if refresh {
+                    self.reload_quiet();
+                }
+            }
+            Err(msg) => {
+                self.toast = Some(Toast::show(msg, true));
+                if refresh {
+                    self.reload_quiet();
+                }
             }
         }
     }

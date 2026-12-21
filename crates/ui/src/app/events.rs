@@ -7,7 +7,7 @@ use std::time::Instant;
 use aperture_core::entry::FileKind;
 use eframe::egui::{self, Context};
 
-use crate::state::{TabKind, Toast};
+use crate::state::TabKind;
 use crate::worker::{self, ScanEvent, TaskEvent};
 
 use super::ApertureApp;
@@ -229,45 +229,26 @@ impl ApertureApp {
                         self.archive_error = error;
                     }
                 }
-                TaskEvent::ArchiveCopied { paths } => {
-                    self.op_pending = None;
-                    let count = paths.len();
-                    self.set_clipboard(paths, false, ctx);
-                    self.toast = Some(Toast::show(
-                        format!("{count} item(s) copied — paste to place a copy"),
-                        false,
-                    ));
+                TaskEvent::ArchiveCopied { id, paths } => self.on_archive_copied(id, paths, ctx),
+                TaskEvent::ArchiveCopyFailed { id, error } => {
+                    self.on_archive_copy_failed(id, error)
                 }
-                TaskEvent::ArchiveCopyFailed { error } => {
-                    self.op_pending = None;
-                    self.toast = Some(Toast::show(error, true));
+                TaskEvent::ArchiveOpened {
+                    id,
+                    archive,
+                    entry_path,
+                    path,
+                    is_image,
+                } => self.on_archive_opened(id, archive, entry_path, path, is_image),
+                TaskEvent::ArchiveOpenFailed { id, error } => {
+                    self.on_archive_open_failed(id, error)
                 }
                 TaskEvent::OpDone {
+                    id,
                     label,
                     result,
                     refresh,
-                } => {
-                    self.op_pending = None;
-                    match result {
-                        Ok(msg) => {
-                            if !msg.is_empty() {
-                                self.toast = Some(Toast::show(msg, false));
-                            }
-                            if refresh {
-                                self.reload_quiet();
-                            }
-                            if label == "Moving to trash…" || label == "Restoring…" {
-                                worker::spawn_trash_empty(self.task_tx.clone());
-                            }
-                        }
-                        Err(msg) => {
-                            self.toast = Some(Toast::show(msg, true));
-                            if refresh {
-                                self.reload_quiet();
-                            }
-                        }
-                    }
-                }
+                } => self.on_op_done(id, label, result, refresh),
             }
         }
         if let Some(toast) = &self.toast

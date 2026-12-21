@@ -11,8 +11,8 @@ mod menus;
 mod scroll;
 
 pub use menus::{
-    ConfirmAction, Dialog, DragState, EditKind, HoverPreview, InlineEdit, MenuAction, MenuEntry,
-    OpeningState, Popup, TextDialogKind, Toast,
+    ActiveOp, ConfirmAction, Dialog, DragState, EditKind, HoverPreview, InlineEdit, MenuAction,
+    MenuEntry, OpeningState, Popup, TextDialogKind, Toast, ViewerArchive,
 };
 pub use scroll::{Scroll, Selection};
 
