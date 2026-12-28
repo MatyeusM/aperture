@@ -36,7 +36,14 @@ impl ApertureApp {
         let (scan_tx, scan_rx) = channel();
         let (task_tx, task_rx) = channel::<TaskEvent>();
 
-        let places = aperture_core::places::places_for_usage(&system, &settings.place_usage);
+        let place_dirs = aperture_core::XdgDirs::detect();
+        let place_candidates =
+            aperture_core::places::places_for_with(&system, &settings.place_usage, &place_dirs);
+        let place_probes = place_candidates
+            .into_iter()
+            .filter(|place| !place.always_visible())
+            .map(|place| worker::spawn_place_probe(task_tx.clone(), place))
+            .collect();
         worker::spawn_devices(task_tx.clone());
         worker::spawn_trash_empty(task_tx.clone());
 
@@ -55,7 +62,10 @@ impl ApertureApp {
             settings,
             system,
             system_dark,
-            places,
+            places: Vec::new(),
+            place_dirs,
+            visible_places: Default::default(),
+            place_probes,
             devices: Vec::new(),
             trash_empty: true,
             listing: Listing::default(),
@@ -118,8 +128,26 @@ impl ApertureApp {
             last_click: None,
         };
         let initial = initial_path.unwrap_or_else(|| app.settings.restore_path(&app.system));
+        app.refresh_places();
+        app.probe_places();
         app.start_scan(initial, true);
         app
+    }
+
+    pub fn refresh_places(&mut self) {
+        self.places = aperture_core::places::places_for_with(
+            &self.system,
+            &self.settings.place_usage,
+            &self.place_dirs,
+        );
+        self.places
+            .retain(|p| p.always_visible() || self.visible_places.contains(&p.id));
+    }
+
+    pub(super) fn probe_places(&self) {
+        for probe in &self.place_probes {
+            let _ = probe.try_send(());
+        }
     }
 
     // -- derived state -------------------------------------------------

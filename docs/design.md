@@ -69,7 +69,7 @@ modified → kind → size.
 
 The browser sidebar has two sections:
 
-- **Places** — Home pinned first, then the XDG folders (Documents, Downloads,
+- **Places** — Hide empty and missing folders, except Trash. Home appears first when visible, then the XDG folders (Documents, Downloads,
   Pictures, Music, Videos, Public, Templates). The XDG folders are ordered by
   how often they have been opened, with the default order as the stable
   tie-break. Desktop appears only when the session has one. Trash is pinned
@@ -190,7 +190,7 @@ discoverable without documentation.
   listing is cleared. A thin indeterminate bar sits under the toolbar. Fast
   scans are buffered briefly and revealed sorted, so they do not flash. Slow
   scans stream entries as they arrive.
-- Slow volume: after roughly 400 ms, “Waiting for drive…” with a Cancel action.
+- Slow volume: after roughly 400 ms, “Waiting for drive…” until the scan finishes or navigation supersedes it.
   The toolbar and navigation remain fully usable; Back, Up, and `Ctrl+L` never
   wait for the scan.
 - Error: plain-language message, the path, and a retry action. Permission

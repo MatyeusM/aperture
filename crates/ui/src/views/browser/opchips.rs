@@ -12,7 +12,7 @@ use eframe::egui::{Align2, CursorIcon, Rect, Sense, pos2, vec2};
 
 use crate::app::ApertureApp;
 use crate::shapes;
-use crate::theme::{F_MEDIUM, FONT_BASE, FONT_SM, font};
+use crate::theme::{F_MEDIUM, FONT_SM, font};
 use crate::views::paint_text;
 
 impl ApertureApp {
@@ -24,7 +24,6 @@ impl ApertureApp {
             label: String,
             dest: Option<std::path::PathBuf>,
             cancel_job: Option<std::sync::Arc<aperture_core::ops::Job>>,
-            waiting: bool,
         }
         let mut chips: Vec<Chip> = self
             .ops
@@ -37,7 +36,6 @@ impl ApertureApp {
                 },
                 dest: op.dest.clone(),
                 cancel_job: op.cancellable.then(|| op.job.clone()).flatten(),
-                waiting: false,
             })
             .collect();
         if self.listing.waiting_for_drive() {
@@ -48,7 +46,6 @@ impl ApertureApp {
                     label: "Waiting for drive…".into(),
                     dest: None,
                     cancel_job: None,
-                    waiting: true,
                 },
             );
         }
@@ -63,16 +60,9 @@ impl ApertureApp {
         let max_w = (rect.width() - 24.0).clamp(0.0, 460.0);
         let mut top = rect.min.y + 12.0;
         let mut cancel_job: Option<std::sync::Arc<aperture_core::ops::Job>> = None;
-        let mut waiting_cancel = false;
         let mut navigate_dest: Option<std::path::PathBuf> = None;
         for chip in &chips {
-            let cancel_w = if chip.waiting {
-                56.0
-            } else if chip.cancel_job.is_some() {
-                24.0
-            } else {
-                0.0
-            };
+            let cancel_w = if chip.cancel_job.is_some() { 24.0 } else { 0.0 };
             let gap = if cancel_w > 0.0 { 8.0 } else { 0.0 };
             let full_w = 12.0
                 + shapes::text_width(ui.painter(), &chip.label, &font_id)
@@ -92,12 +82,12 @@ impl ApertureApp {
             );
             // Body click first (navigate); buttons registered
             // after win their own corners.
-            let body = ui.interact(
-                chip_rect,
-                eframe::egui::Id::unique(("op-chip", chip.label.as_str())),
-                Sense::CLICK,
-            );
             if chip.dest.is_some() {
+                let body = ui.interact(
+                    chip_rect,
+                    eframe::egui::Id::unique(("op-chip", chip.label.as_str())),
+                    Sense::CLICK,
+                );
                 body.clone().on_hover_cursor(CursorIcon::PointingHand);
                 if body.clicked() {
                     navigate_dest = chip.dest.clone();
@@ -121,21 +111,7 @@ impl ApertureApp {
             // Progress lives on the full-width separator stack
             // above the status bar (see paint_statusbar); rows
             // here are plain bordered toasts.
-            if chip.waiting {
-                let cancel = Rect::from_min_size(pos2(cancel_x, cy - 14.0), vec2(cancel_w, 28.0));
-                if self
-                    .flat_text_button(
-                        ui,
-                        cancel,
-                        "Cancel",
-                        p.accent,
-                        &font(FONT_BASE, crate::theme::F_SEMIBOLD),
-                    )
-                    .clicked()
-                {
-                    waiting_cancel = true;
-                }
-            } else if let Some(job) = &chip.cancel_job {
+            if let Some(job) = &chip.cancel_job {
                 let cancel = Rect::from_center_size(
                     pos2(chip_rect.max.x - 12.0 - 12.0, cy),
                     vec2(24.0, 24.0),
@@ -161,12 +137,6 @@ impl ApertureApp {
         if let Some(job) = cancel_job {
             job.cancelled
                 .store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        if waiting_cancel {
-            self.generation += 1; // discard the in-flight scan
-            self.listing.loading = false;
-            self.listing.streaming = false;
-            self.listing.load_started = None;
         }
         if let Some(dest) = navigate_dest {
             self.navigate(dest);

@@ -62,8 +62,8 @@ egui views (crates/ui/src)  ──►  aperture-core
    navigation always wins; it must not wait for an old scan, even one stuck on
    a sleeping drive. Bump the generation before spawning, stream results in
    batches, and discard stale batches on the UI thread. A slow scan shows a
-   loading state and, after a short delay, “Waiting for drive…” with a cancel
-   action. Back, up, and typing another path stay available the whole time.
+   loading state and, after a short delay, “Waiting for drive…” until navigation supersedes the scan.
+   Back, up, and typing another path stay available the whole time.
 3. **Stream, don’t batch up.** Use `DirectoryScanner::next_batch` and append
    rows as batches arrive. Do not hold the first batch until the whole
    directory is read. The worker then sends one sorted final listing; a

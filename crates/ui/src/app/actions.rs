@@ -235,11 +235,6 @@ impl ApertureApp {
         });
     }
 
-    pub fn refresh_places(&mut self) {
-        self.places =
-            aperture_core::places::places_for_usage(&self.system, &self.settings.place_usage);
-    }
-
     pub fn commit_edit(&mut self) {
         let Some(edit) = self.edit.take() else {
             return;
@@ -286,6 +281,7 @@ impl ApertureApp {
         refresh: bool,
     ) {
         self.remove_op(id);
+        self.probe_places();
         match result {
             Ok(msg) => {
                 if !msg.is_empty() {

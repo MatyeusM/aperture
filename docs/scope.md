@@ -48,7 +48,7 @@ used for launching, never for display.
 **Navigation and selection**
 
 - places sidebar:
-  - **Places** — Home pinned first, then the XDG folders ordered by how often
+  - **Places** — omit empty and missing folders except Trash. Home appears first when visible, then the XDG folders ordered by how often
     they have been opened (stable default order on ties); Desktop only when
     the session has one;
   - **Devices** — mounted local drives with a free-space summary; network
@@ -60,7 +60,7 @@ used for launching, never for display.
   immediately, entries stream in batches, and Back/Up/`Ctrl+L` stay usable
   while a scan is in flight;
 - a slow or unready volume (for example a sleeping external SSD) shows
-  “Waiting for drive…” with Cancel instead of freezing; stale scans are
+  “Waiting for drive…” while navigation stays responsive; stale scans are
   discarded when the user navigates away;
 - location-bar filtering: typing non-path text in the location editor
   filters the current folder (there is no separate search field), plus

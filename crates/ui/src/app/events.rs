@@ -75,6 +75,7 @@ impl ApertureApp {
                             );
                         }
                         worker::spawn_devices(self.task_tx.clone());
+                        self.probe_places();
                     }
                 }
                 ScanEvent::Error {
@@ -108,6 +109,14 @@ impl ApertureApp {
                             }
                         }
                     }
+                }
+                TaskEvent::PlaceVisibility(id, visible) => {
+                    if visible {
+                        self.visible_places.insert(id);
+                    } else {
+                        self.visible_places.remove(&id);
+                    }
+                    self.refresh_places();
                 }
                 TaskEvent::Devices(devices) => self.devices = devices,
                 TaskEvent::TrashEmpty(empty) => self.trash_empty = empty,

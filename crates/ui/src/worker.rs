@@ -29,7 +29,7 @@ pub use media::{
 pub use scan::spawn_scan;
 pub use tasks::{
     spawn_archive_open, spawn_classify, spawn_devices, spawn_folder_watcher, spawn_op,
-    spawn_open_watcher, spawn_recount, spawn_transfer, spawn_trash_empty,
+    spawn_open_watcher, spawn_place_probe, spawn_recount, spawn_transfer, spawn_trash_empty,
 };
 
 /// Sentinel `OpDone` error for a user-cancelled transfer (kept
@@ -72,6 +72,7 @@ pub enum ScanEvent {
 #[derive(Debug)]
 pub enum TaskEvent {
     Devices(Vec<Device>),
+    PlaceVisibility(String, bool),
     TrashEmpty(bool),
     WatchChanged,
     ImageLoaded {

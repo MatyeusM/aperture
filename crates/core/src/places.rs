@@ -8,10 +8,9 @@ use crate::system::SystemInfo;
 
 /// The XDG user folders, as configured for this session.
 ///
-/// Paths are kept even when the folder does not exist yet. Checking existence
+/// Candidates are kept even when the folder does not exist yet. Checking existence
 /// here would stat the filesystem on whatever thread builds the sidebar, which
-/// is exactly the kind of blocking an unready drive causes. The browser reports
-/// a missing folder when the user opens it instead.
+/// is why workers check each candidate before displaying it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct XdgDirs {
     pub desktop: Option<PathBuf>,
@@ -56,6 +55,11 @@ pub struct Place {
 }
 
 impl Place {
+    /// Trash stays available even before its files directory exists.
+    pub fn always_visible(&self) -> bool {
+        self.kind == "trash"
+    }
+
     fn new(
         id: &str,
         name: &str,
@@ -76,7 +80,19 @@ impl Place {
     }
 }
 
-/// Places in the default order. Home is pinned first; XDG folders are ordered
+/// Probe only the first entry, including dotfiles. Worker threads only.
+/// Keep inaccessible shortcuts available so navigation can report the error.
+pub fn show_place(path: &Path) -> bool {
+    match std::fs::read_dir(path) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(error) => !matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
+    }
+}
+
+/// Candidates in the default order. Home is pinned first; XDG folders are ordered
 /// by how often they have been opened.
 pub fn places_for(system: &SystemInfo) -> Vec<Place> {
     places_for_usage(system, &BTreeMap::new())
@@ -362,6 +378,33 @@ mod tests {
         );
         assert_eq!(places[0].usage, 0);
         assert_eq!(places[1].usage, 5);
+    }
+
+    #[test]
+    fn only_trash_bypasses_the_empty_folder_filter() {
+        let places = places_for_with(&system(false, true), &BTreeMap::new(), &dirs());
+        let pinned: Vec<_> = places
+            .iter()
+            .filter(|p| p.always_visible())
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(pinned, ["trash"]);
+    }
+
+    #[test]
+    fn place_visibility_tracks_the_first_and_last_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("folder");
+        assert!(!show_place(&path));
+        std::fs::create_dir(&path).unwrap();
+        assert!(!show_place(&path));
+        let file = path.join(".hidden");
+        std::fs::write(&file, []).unwrap();
+        assert!(show_place(&path));
+        std::fs::remove_file(file).unwrap();
+        assert!(!show_place(&path));
+        std::fs::create_dir(path.join("child")).unwrap();
+        assert!(show_place(&path));
     }
 
     #[test]

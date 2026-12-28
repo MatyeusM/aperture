@@ -117,6 +117,30 @@ fn window_pids() -> std::collections::HashSet<i32> {
     pids
 }
 
+/// One independent probe per shortcut. Coalesce refreshes while a drive sleeps.
+pub fn spawn_place_probe(
+    tx: Sender<TaskEvent>,
+    place: aperture_core::Place,
+) -> std::sync::mpsc::SyncSender<()> {
+    let (refresh, requests) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut last = None;
+        while requests.recv().is_ok() {
+            let visible = aperture_core::places::show_place(&place.path);
+            if last != Some(visible) {
+                if tx
+                    .send(TaskEvent::PlaceVisibility(place.id.clone(), visible))
+                    .is_err()
+                {
+                    break;
+                }
+                last = Some(visible);
+            }
+        }
+    });
+    refresh
+}
+
 pub fn spawn_devices(tx: Sender<TaskEvent>) {
     std::thread::spawn(move || {
         let _ = tx.send(TaskEvent::Devices(aperture_core::devices::devices()));

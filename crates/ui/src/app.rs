@@ -50,6 +50,9 @@ pub struct ApertureApp {
     pub system: SystemInfo,
     pub system_dark: bool,
     pub places: Vec<Place>,
+    place_dirs: aperture_core::XdgDirs,
+    visible_places: HashSet<String>,
+    place_probes: Vec<std::sync::mpsc::SyncSender<()>>,
     pub devices: Vec<Device>,
     pub trash_empty: bool,
 
