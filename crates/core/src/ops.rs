@@ -14,7 +14,8 @@ pub use launch::{
     open_in_new_instance_pid, open_terminal, open_terminal_pid,
 };
 pub use transfer::{
-    Job, available_space, transfer, transfer_planned, transfer_totals, transfer_with,
+    Job, available_space, plan_transfer, required_copy_space, transfer, transfer_planned,
+    transfer_reporting, transfer_totals, transfer_with,
 };
 pub use trash::{
     delete_permanent, empty_trash, restore_all_trashed, restore_from_trash, trash, trash_is_empty,
@@ -85,13 +86,7 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, FsError> {
     if target == path {
         return Ok(target);
     }
-    // `taken` (symlink_metadata) sees dangling links that `exists()` misses.
-    // A case-only rename on a case-insensitive volume resolves to the same
-    // file, which is exactly the rename the user asked for, not a collision.
-    if taken(&target) && !same_file(path, &target) {
-        return Err(FsError::AlreadyExists(target));
-    }
-    fs::rename(path, &target).map_err(|error| FsError::io(&target, error))?;
+    transfer::rename_checked(path, &target)?;
     Ok(target)
 }
 
@@ -129,22 +124,6 @@ fn taken(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-/// Whether both paths refer to the same filesystem object (device + inode).
-#[cfg(unix)]
-fn same_file(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (fs::metadata(a), fs::metadata(b)) {
-        (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
-        _ => false,
-    }
-}
-
-#[cfg(not(unix))]
-fn same_file(a: &Path, b: &Path) -> bool {
-    fs::canonicalize(a).ok().as_deref() == fs::canonicalize(b).ok().as_deref()
-        && fs::canonicalize(a).is_ok()
-}
-
 /// Split a filename into stem and suffix, keeping compound suffixes like
 /// `.tar.gz` intact when inserting a collision number.
 fn name_parts(name: &str) -> (&str, &str) {
@@ -169,7 +148,14 @@ fn name_parts(name: &str) -> (&str, &str) {
 /// caller's copy/rename silently overwrite the existing file. Non-UTF-8
 /// names are handled byte-wise on Unix so their collisions also uniquify.
 pub fn unique_path(base: &Path) -> Result<PathBuf, FsError> {
-    if !taken(base) {
+    first_matching_path(base, |path| Ok(!taken(path)))
+}
+
+fn first_matching_path(
+    base: &Path,
+    mut accept: impl FnMut(&Path) -> Result<bool, FsError>,
+) -> Result<PathBuf, FsError> {
+    if accept(base)? {
         return Ok(base.to_path_buf());
     }
     let parent = base.parent().unwrap_or_else(|| Path::new("."));
@@ -196,7 +182,7 @@ pub fn unique_path(base: &Path) -> Result<PathBuf, FsError> {
             candidate.push(format!(" ({index})"));
             candidate.push(std::ffi::OsString::from_vec(suffix.clone()));
             let path = parent.join(candidate);
-            if !taken(&path) {
+            if accept(&path)? {
                 return Ok(path);
             }
         }
@@ -209,7 +195,7 @@ pub fn unique_path(base: &Path) -> Result<PathBuf, FsError> {
         let (stem, suffix) = name_parts(name);
         for index in 2..10_000 {
             let candidate = parent.join(format!("{stem} ({index}){suffix}"));
-            if !taken(&candidate) {
+            if accept(&candidate)? {
                 return Ok(candidate);
             }
         }

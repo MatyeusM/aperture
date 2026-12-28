@@ -80,6 +80,19 @@ impl ApertureApp {
             return;
         }
 
+        if ctrl && pressed(Key::Escape) {
+            if let Some(job) = self
+                .ops
+                .iter()
+                .rev()
+                .filter(|op| op.cancellable)
+                .filter_map(|op| op.job.as_ref())
+                .find(|job| job.can_cancel())
+            {
+                job.cancel();
+            }
+            return;
+        }
         if ctrl && pressed(Key::L) {
             self.open_path_editor();
             return;

@@ -76,6 +76,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+C / X / V", "Copy / cut / paste"),
     ("Menu, Shift+F10", "Context menu"),
     ("Ctrl+I", "Properties"),
+    ("Ctrl+Escape", "Cancel latest transfer"),
     ("Escape", "Clear selection / close tab"),
     ("Alt+1…9", "Go to place"),
 ];

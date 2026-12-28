@@ -62,6 +62,15 @@ impl ApertureApp {
                 count => segments.push(format!("{count} files")),
             }
         }
+        if self.listing.skipped > 0 {
+            if self.listing.entries.is_empty() {
+                segments.clear();
+            }
+            segments.push(format!(
+                "Incomplete listing · {} skipped",
+                self.listing.skipped
+            ));
+        }
         if self.listing.hidden_count > 0 {
             segments.push(format!("{} hidden", self.listing.hidden_count));
         }

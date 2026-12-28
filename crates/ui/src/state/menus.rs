@@ -19,7 +19,7 @@ pub struct Toast {
 /// above the status bar until its completion event retires it.
 /// `job` (paste transfers) carries live progress atomics and the
 /// cancel flag; `cancellable` gates the chip's cancel button
-/// (cut/moves are never cancellable). `dest` (paste ops) makes
+/// until finalization. `dest` (paste ops) makes
 /// the chip clickable through to the destination folder.
 pub struct ActiveOp {
     pub id: u64,
@@ -27,6 +27,8 @@ pub struct ActiveOp {
     pub dest: Option<PathBuf>,
     pub job: Option<std::sync::Arc<aperture_core::ops::Job>>,
     pub cancellable: bool,
+    pub origin: PathBuf,
+    pub cut_version: Option<u64>,
 }
 
 impl ActiveOp {
@@ -152,14 +154,14 @@ pub enum MenuAction {
     SetIconSize(u32),
     ToggleHidden,
     ToggleSidebar,
-    OpenRow(usize),
+    OpenRow(PathBuf),
     ExtractHere(PathBuf),
     CopySelection(bool),
     TrashSelection,
     RestoreSelection,
     DeletePermanentSelection,
-    RenameRow(usize),
-    CreateArchiveRow(usize),
+    RenameRow(PathBuf),
+    CreateArchiveRow(PathBuf),
     CreateArchiveSelection,
     NewFolder,
     NewFile,

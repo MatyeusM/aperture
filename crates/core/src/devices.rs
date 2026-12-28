@@ -48,8 +48,14 @@ pub fn devices() -> Vec<Device> {
         return Vec::new();
     };
 
+    devices_from_mountinfo(&text)
+}
+
+/// Enumerate the exact snapshot the sidebar observed. Capacity checks
+/// can block so this must also run on a worker.
+pub fn devices_from_mountinfo(text: &str) -> Vec<Device> {
     let mut collected: Vec<(String, Device)> = Vec::new();
-    for mount in parse_mountinfo(&text) {
+    for mount in parse_mountinfo(text) {
         if !is_local_device(&mount.mount_point, &mount.file_system) {
             continue;
         }

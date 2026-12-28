@@ -10,10 +10,7 @@ impl ApertureApp {
     // -- settings --------------------------------------------------------
 
     pub fn persist_settings(&self) {
-        let settings = self.settings.clone();
-        std::thread::spawn(move || {
-            let _ = settings.save();
-        });
+        let _ = self.settings_tx.send(self.settings.clone());
     }
 
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
@@ -76,4 +73,50 @@ impl ApertureApp {
             ViewMode::Icons => row * params.grid_cols.max(1),
         }
     }
+}
+
+pub(super) fn writer(
+    tx: std::sync::mpsc::Sender<crate::worker::TaskEvent>,
+) -> std::sync::mpsc::Sender<aperture_core::settings::Settings> {
+    writer_with(tx, |settings| settings.save().map_err(|e| e.to_string()))
+}
+
+fn writer_with(
+    tx: std::sync::mpsc::Sender<crate::worker::TaskEvent>,
+    mut save: impl FnMut(aperture_core::settings::Settings) -> Result<(), String> + Send + 'static,
+) -> std::sync::mpsc::Sender<aperture_core::settings::Settings> {
+    let (send, recv) = std::sync::mpsc::channel::<aperture_core::settings::Settings>();
+    std::thread::spawn(move || {
+        while let Ok(mut settings) = recv.recv() {
+            for latest in recv.try_iter() {
+                settings = latest;
+            }
+            if let Err(e) = save(settings) {
+                let _ = tx.send(crate::worker::TaskEvent::SettingsError(e));
+            }
+        }
+    });
+    send
+}
+
+#[test]
+fn writer_finishes_with_latest_snapshot() {
+    let (events, _) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let writer = writer_with(events, move |s| {
+        tx.send(s.icon_size).unwrap();
+        Ok(())
+    });
+    for icon_size in 1..=100 {
+        writer
+            .send(aperture_core::settings::Settings {
+                icon_size,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    drop(writer);
+    let saved: Vec<_> = rx.into_iter().collect();
+    assert!(saved.windows(2).all(|p| p[0] < p[1]));
+    assert_eq!(saved.last(), Some(&100));
 }

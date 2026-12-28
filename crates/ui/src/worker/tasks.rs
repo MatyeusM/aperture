@@ -1,35 +1,10 @@
-//! Classify/recount/open-watcher/device/trash polls and generic
-//! off-thread operations.
+//! Folder recounts, launch tracking, filesystem watchers and operations.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc::Sender};
 
-use super::{TaskEvent, WatcherSlot};
-
-pub fn spawn_classify(tx: Sender<TaskEvent>, path: PathBuf) {
-    std::thread::spawn(move || {
-        let classified = aperture_core::entry::FileEntry::from_path(&path).map(|entry| {
-            (
-                entry.is_dir,
-                entry.is_image(),
-                entry.is_archive(),
-                entry.kind == aperture_core::entry::FileKind::Executable,
-                entry.kind == aperture_core::entry::FileKind::Desktop,
-            )
-        });
-        let (is_dir, is_image, is_archive, is_executable, is_desktop) =
-            classified.unwrap_or((false, false, false, false, false));
-        let _ = tx.send(TaskEvent::Classified {
-            path,
-            is_dir,
-            is_image,
-            is_archive,
-            is_executable,
-            is_desktop,
-        });
-    });
-}
+use super::{Outcome, TaskEvent, WatcherSlot};
 
 /// Bounded folder-count pass for a completed listing. Runs entirely
 /// on the worker (`read_dir` only, no per-child stat).
@@ -38,18 +13,45 @@ pub fn spawn_recount(
     generation: u64,
     folders: Vec<(usize, PathBuf)>,
     show_hidden: bool,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
 ) {
-    std::thread::spawn(move || {
-        let mut counts = Vec::with_capacity(folders.len());
-        for (index, path) in &folders {
-            let count =
-                aperture_core::listing::item_count_bounded(path, show_hidden, &|| false, 4096);
-            if count >= 0 {
-                counts.push((*index, count));
+    // A slow mount must not hold back the counts of unrelated siblings.
+    let workers = folders.len().min(4);
+    let work = Arc::new(std::sync::Mutex::new(folders.into_iter()));
+    for _ in 0..workers {
+        let (tx, work, cancelled) = (tx.clone(), work.clone(), cancelled.clone());
+        std::thread::spawn(move || {
+            let mut counts = Vec::new();
+            while !cancelled.load(Ordering::Relaxed) {
+                let next = work.lock().expect("folder count queue").next();
+                let Some((index, path)) = next else {
+                    break;
+                };
+                let count = aperture_core::listing::item_count_bounded(
+                    &path,
+                    show_hidden,
+                    &|| cancelled.load(Ordering::Relaxed),
+                    4096,
+                );
+                if count >= 0 {
+                    counts.push((index, count));
+                    if counts.len() == 32
+                        && tx
+                            .send(TaskEvent::ItemCounts {
+                                generation,
+                                counts: std::mem::take(&mut counts),
+                            })
+                            .is_err()
+                    {
+                        return;
+                    }
+                }
             }
-        }
-        let _ = tx.send(TaskEvent::ItemCounts { generation, counts });
-    });
+            if !counts.is_empty() && !cancelled.load(Ordering::Relaxed) {
+                let _ = tx.send(TaskEvent::ItemCounts { generation, counts });
+            }
+        });
+    }
 }
 
 /// Create the folder watcher for `path` and install it into the
@@ -69,7 +71,7 @@ pub fn spawn_folder_watcher(
 ) {
     std::thread::spawn(move || {
         let watcher = aperture_core::watch::FolderWatcher::start(&path, move |_batch| {
-            let _ = tx.send(TaskEvent::WatchChanged);
+            let _ = tx.send(TaskEvent::WatchChanged(generation));
         })
         .ok();
         if generation_counter.load(Ordering::SeqCst) == generation
@@ -117,56 +119,19 @@ fn window_pids() -> std::collections::HashSet<i32> {
     pids
 }
 
-/// One independent probe per shortcut. Coalesce refreshes while a drive sleeps.
-pub fn spawn_place_probe(
-    tx: Sender<TaskEvent>,
-    place: aperture_core::Place,
-) -> std::sync::mpsc::SyncSender<()> {
-    let (refresh, requests) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let mut last = None;
-        while requests.recv().is_ok() {
-            let visible = aperture_core::places::show_place(&place.path);
-            if last != Some(visible) {
-                if tx
-                    .send(TaskEvent::PlaceVisibility(place.id.clone(), visible))
-                    .is_err()
-                {
-                    break;
-                }
-                last = Some(visible);
-            }
-        }
-    });
-    refresh
-}
-
-pub fn spawn_devices(tx: Sender<TaskEvent>) {
-    std::thread::spawn(move || {
-        let _ = tx.send(TaskEvent::Devices(aperture_core::devices::devices()));
-    });
-}
-
-pub fn spawn_trash_empty(tx: Sender<TaskEvent>) {
-    std::thread::spawn(move || {
-        let _ = tx.send(TaskEvent::TrashEmpty(aperture_core::ops::trash_is_empty()));
-    });
-}
-
 /// Run a mutating core operation off-thread and report its result,
 /// tagged with the UI-registered op `id` so concurrent operations
 /// each retire their own status chip.
-pub fn spawn_op<F>(tx: Sender<TaskEvent>, id: u64, label: &str, refresh: bool, work: F)
+pub fn spawn_op<F>(tx: Sender<TaskEvent>, id: u64, refresh: bool, work: F)
 where
     F: FnOnce() -> Result<String, String> + Send + 'static,
 {
-    let label = label.to_owned();
     std::thread::spawn(move || {
         let result = work();
         let _ = tx.send(TaskEvent::OpDone {
             id,
-            label,
-            result,
+            outcome: result.into(),
+            moved: Vec::new(),
             refresh,
         });
     });
@@ -180,36 +145,57 @@ where
 pub fn spawn_transfer(
     tx: Sender<TaskEvent>,
     id: u64,
-    label: &str,
     sources: Vec<PathBuf>,
     dest: PathBuf,
     cut: bool,
     job: std::sync::Arc<aperture_core::ops::Job>,
 ) {
-    let label = label.to_owned();
     std::thread::spawn(move || {
-        let totals = aperture_core::ops::transfer_totals(&sources);
-        let result = if !cut
-            && let Some(free) = aperture_core::ops::available_space(&dest)
-            && totals.1 > free
-        {
-            Err(format!(
-                "Not enough free space in {}: {} needed, {} free",
-                dest.display(),
-                crate::state::format_size(totals.1),
-                crate::state::format_size(free)
-            ))
-        } else {
-            match aperture_core::ops::transfer_planned(&sources, &dest, cut, &job, totals) {
-                Ok(created) => Ok(format!("{} item(s) ready", created.len())),
-                Err(_) if job.is_cancelled() => Err(super::OP_CANCELLED.to_owned()),
-                Err(error) => Err(error.to_string()),
+        let totals = aperture_core::ops::plan_transfer(&sources, cut, &job);
+        let mut moved = Vec::new();
+        let result = (|| -> Result<_, aperture_core::FsError> {
+            if job.is_cancelled() {
+                return Err(aperture_core::FsError::Cancelled);
             }
+            if !cut
+                && let Some(free) = aperture_core::ops::available_space(&dest)
+                && totals.1 > free
+            {
+                let needed =
+                    aperture_core::ops::required_copy_space(&sources, &dest, totals.1, &job)?;
+                if needed > free {
+                    return Err(aperture_core::FsError::message(format!(
+                        "Not enough free space in {}: {} needed, {} free",
+                        dest.display(),
+                        crate::state::format_size(needed),
+                        crate::state::format_size(free)
+                    )));
+                }
+            }
+            aperture_core::ops::transfer_reporting(&sources, &dest, cut, &job, totals, |source| {
+                if cut {
+                    moved.push(source.to_owned());
+                }
+            })
+        })();
+        let skipped = job.skipped.load(Ordering::Relaxed);
+        let outcome = match result {
+            Ok(created) if skipped > 0 => Outcome::Done(format!(
+                "{} copied · {skipped} identical skipped",
+                created.len()
+            )),
+            Ok(created) => Outcome::Done(format!("{} item(s) ready", created.len())),
+            Err(aperture_core::FsError::Cancelled) => Outcome::Cancelled(if cut {
+                "Move cancelled. Originals restored."
+            } else {
+                "Copy cancelled"
+            }),
+            Err(error) => Outcome::Failed(error.to_string()),
         };
         let _ = tx.send(TaskEvent::OpDone {
             id,
-            label,
-            result,
+            outcome,
+            moved,
             refresh: true,
         });
     });

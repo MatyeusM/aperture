@@ -20,6 +20,9 @@ impl ApertureApp {
         row_h: f32,
         content_h: f32,
     ) -> bool {
+        if std::mem::take(&mut self.scroll_to_reveal) {
+            self.ensure_caret_visible();
+        }
         let events = ui.ctx().input(|i| {
             i.events
                 .iter()

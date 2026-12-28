@@ -20,7 +20,9 @@ use aperture_core::{Device, ListingEntry};
 
 mod media;
 mod scan;
+mod sidebar;
 mod tasks;
+pub use sidebar::{spawn_place_probe, spawn_sidebar};
 
 pub use media::{
     spawn_archive_copy, spawn_archive_load, spawn_archive_load_pw, spawn_image_load,
@@ -28,13 +30,24 @@ pub use media::{
 };
 pub use scan::spawn_scan;
 pub use tasks::{
-    spawn_archive_open, spawn_classify, spawn_devices, spawn_folder_watcher, spawn_op,
-    spawn_open_watcher, spawn_place_probe, spawn_recount, spawn_transfer, spawn_trash_empty,
+    spawn_archive_open, spawn_folder_watcher, spawn_op, spawn_open_watcher, spawn_recount,
+    spawn_transfer,
 };
 
-/// Sentinel `OpDone` error for a user-cancelled transfer (kept
-/// out of band so it never collides with a real core message).
-pub(crate) const OP_CANCELLED: &str = "\u{1}cancelled";
+#[derive(Debug)]
+pub enum Outcome {
+    Done(String),
+    Failed(String),
+    Cancelled(&'static str),
+}
+impl From<Result<String, String>> for Outcome {
+    fn from(result: Result<String, String>) -> Self {
+        match result {
+            Ok(msg) => Self::Done(msg),
+            Err(msg) => Self::Failed(msg),
+        }
+    }
+}
 
 /// Shared slot for the live folder-watcher handle. The watcher is
 /// created on a worker (registering it can block for seconds on a
@@ -56,6 +69,7 @@ pub enum ScanEvent {
     Final {
         generation: u64,
         listing: DirectoryListing,
+        errors: usize,
     },
     Error {
         generation: u64,
@@ -64,6 +78,7 @@ pub enum ScanEvent {
     /// The navigation target is a file, not a folder: the UI should
     /// open it instead of showing a listing error.
     File {
+        kind: aperture_core::entry::FileKind,
         generation: u64,
         path: PathBuf,
     },
@@ -74,7 +89,8 @@ pub enum TaskEvent {
     Devices(Vec<Device>),
     PlaceVisibility(String, bool),
     TrashEmpty(bool),
-    WatchChanged,
+    WatchChanged(u64),
+    SettingsError(String),
     ImageLoaded {
         path: PathBuf,
         width: u32,
@@ -96,16 +112,6 @@ pub enum TaskEvent {
     ItemCounts {
         generation: u64,
         counts: Vec<(usize, i32)>,
-    },
-    /// Classification of a path to open (from `FileEntry::from_path`
-    /// on a worker): kind flags without touching the UI thread.
-    Classified {
-        path: PathBuf,
-        is_dir: bool,
-        is_image: bool,
-        is_archive: bool,
-        is_executable: bool,
-        is_desktop: bool,
     },
     /// Hover-preview image decoded (downscaled).
     PreviewLoaded {
@@ -152,14 +158,10 @@ pub enum TaskEvent {
         id: u64,
         error: String,
     },
-    /// A filesystem operation finished. `refresh` reloads the current
-    /// folder quietly (the watcher would also catch most changes, but
-    /// an explicit reload keeps the UI honest on slow volumes).
-    /// `id` retires exactly that operation's status chip.
     OpDone {
         id: u64,
-        label: String,
-        result: Result<String, String>,
+        outcome: Outcome,
         refresh: bool,
+        moved: Vec<PathBuf>,
     },
 }

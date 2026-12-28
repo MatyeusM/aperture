@@ -1,0 +1,53 @@
+#!/usr/bin/python3 -I
+"""Optional per-user FileManager1 bridge for local files (PyGObject)."""
+from pathlib import Path
+from gi.repository import Gio, GLib
+
+NAME = "org.freedesktop.FileManager1"
+OBJECT = "/org/freedesktop/FileManager1"
+BINARY = str(Path.home() / ".local/bin/aperture")
+METHODS = ("ShowItems", "ShowFolders", "ShowItemProperties")
+XML = f'<node><interface name="{NAME}">' + "".join(
+    f'<method name="{method}"><arg name="URIs" type="as" direction="in"/>'
+    '<arg name="StartupId" type="s" direction="in"/></method>'
+    for method in METHODS
+) + "</interface></node>"
+
+
+def commands(method, uris):
+    paths = []
+    for uri in uris:
+        filename, host = GLib.filename_from_uri(uri)
+        if host not in (None, "", "localhost") or not Path(filename).is_absolute():
+            raise ValueError("Only local file URIs are supported")
+        paths.append(Path(filename))
+    if method == "ShowItems":
+        groups = {}
+        for path in paths:
+            groups.setdefault(path.parent, []).append(str(path))
+        return [["--select", *items] for items in groups.values()]
+    flag = "--properties" if method == "ShowItemProperties" else "--folder"
+    return [[flag, str(path)] for path in paths]
+
+
+def handle(connection, sender, path, interface, method, params, invocation):
+    uris, startup_id = params.unpack()
+    try:
+        for args in commands(method, uris):
+            child = Gio.Subprocess.new([BINARY, *args], Gio.SubprocessFlags.NONE)
+            child.wait_async(None, None)
+    except (GLib.Error, ValueError, UnicodeError) as error:
+        invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed", str(error))
+        return
+    invocation.return_value(None)
+
+
+if __name__ == "__main__":
+    loop = GLib.MainLoop()
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    node = Gio.DBusNodeInfo.new_for_xml(XML)
+    bus.register_object(OBJECT, node.interfaces[0], handle, None, None)
+    owner = Gio.bus_own_name_on_connection(
+        bus, NAME, Gio.BusNameOwnerFlags.DO_NOT_QUEUE, None, lambda *_: loop.quit()
+    )
+    loop.run()

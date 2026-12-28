@@ -196,7 +196,11 @@ impl ApertureApp {
             ViewMode::Icons => self.paint_grid(ui, rect, dt),
         };
 
-        if self.listing.loaded && !self.listing.loading && self.visible_count() == 0 {
+        if self.listing.loaded
+            && !self.listing.loading
+            && self.visible_count() == 0
+            && self.listing.skipped == 0
+        {
             unsettled |= self.paint_empty(ui, rect, dt);
         }
         unsettled |= self.paint_op_chips(ui, rect);

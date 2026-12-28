@@ -22,7 +22,10 @@ A working daily-driver build for Hyprland/Wayland:
 - streaming, non-blocking navigation (scans run on worker threads and
   stream in batches; a slow drive shows a loading state, never a freeze)
 - places and mounted-devices sidebar with usage-ordered XDG folders
-  (tiling WMs hide `Desktop`)
+  (tiling WMs hide `Desktop`). Empty places reappear when populated
+  (checked every five seconds). The folder viewer checks for mounted
+  and unmounted drives every two seconds. Mounting stays with udiskie
+  or your preferred tool.
 - copy/cut/paste, rename, new folder/file, trash/restore, properties,
   open-in-terminal, context menus, keyboard shortcuts throughout
 - drag and drop inside the app, and natively to/from other apps
@@ -38,6 +41,20 @@ A working daily-driver build for Hyprland/Wayland:
 
 See [docs/scope.md](docs/scope.md) for the product scope and
 [docs/roadmap.md](docs/roadmap.md) for what is intentionally deferred.
+
+## Transfers
+
+Use the × on a transfer or Ctrl+Escape in the folder viewer to cancel
+the latest active transfer. Cancelling a move restores earlier renames
+and discards staged copies. If a name is taken, Aperture keeps both
+files and reports the conflict. Cancellation ends when finalization
+begins. The rollback list lives only in memory and cannot recover a
+crash or power loss. Cancelling a copy keeps completed files.
+
+Copying a file within its folder creates a numbered duplicate. Across
+folders, a collision with identical contents is skipped. Different
+contents get a numbered name. Large collisions (8 MiB and up) can be
+compared while other files copy.
 
 ## Build
 
@@ -84,6 +101,28 @@ and "Open with" see it as a file manager):
 ```sh
 ./scripts/install-local.sh
 ```
+
+### Optional desktop file reveal
+
+Firefox and other applications can ask `org.freedesktop.FileManager1`
+to reveal a local download. This is separate from the default handler
+for `inode/directory`. Try `aperture --select "/path/to/download"` to
+open its parent and select the file without launching it.
+
+For a standard local install, the optional PyGObject helper can take
+over this desktop service for the current user. The regular installer
+leaves this choice alone.
+
+```sh
+install -Dm755 packaging/aperture-filemanager1 ~/.local/libexec/aperture-filemanager1
+mkdir -p ~/.local/share/dbus-1/services
+sed "s|@HOME@|$HOME|" packaging/org.freedesktop.FileManager1.service > ~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service
+busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
+```
+
+The helper accepts local file URIs only. If another provider already
+owns the bus name, sign out and back in. To return to the system
+provider, remove the user service file and sign out and back in.
 
 ## Architecture
 

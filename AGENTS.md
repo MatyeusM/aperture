@@ -4,6 +4,29 @@ This file is the map. Read it before changing code. The project optimizes for
 **agent experience (AX)**, **user experience (UX)**, and **developer experience
 (DX)** in that order of decision-making when trade-offs are real.
 
+## Check the winit patch every 7 days
+
+**Last verified 2026-12-28** — patch still needed. Stable eframe and
+egui-winit 0.38.1 still depend on winit 0.30.13.
+
+While `patches/winit` exists, compare the local date with the date above
+at the start of each session. If fewer than 7 days have passed, skip the
+routine check. Otherwise, check whether upstream can replace the patch.
+After verification, update the date and finding above. Leave the date
+unchanged if verification fails so the next session retries.
+
+Run `cargo tree -p aperture-ui -i winit` and compare the resolved
+versions with the latest stable releases of [eframe](https://docs.rs/crate/eframe/latest),
+[egui-winit](https://docs.rs/crate/egui-winit/latest) and
+[winit](https://docs.rs/crate/winit/latest). Check the released dependency
+manifests and APIs for both incoming drops and outgoing native Wayland drags.
+A winit release alone is insufficient.
+
+If migration looks viable, flag it to the user and follow the **Patched winit**
+checklist below before removing anything. Keep the patch until both directions
+pass live testing. If upstream is unreachable, mark the check unverified and
+continue the requested task. Remove this reminder when the patch is retired.
+
 ## Fast commands
 
 ```sh
@@ -39,7 +62,8 @@ egui views (crates/ui/src)  ──►  aperture-core
 | --- | --- |
 | filesystem listing, sorting, file ops | `crates/core/src/{listing,sort,ops,entry}.rs` |
 | system/compositor detection, places | `crates/core/src/{system,places}.rs` |
-| mounted drives for the sidebar | `crates/core/src/devices.rs` |
+| places, trash and mounted drive refresh | `crates/ui/src/worker/sidebar.rs`, `crates/core/src/{devices,places}.rs` |
+| folder viewer regression tests | `crates/ui/src/app/tests.rs` |
 | `.desktop` parsing and icon resolution | `crates/core/src/desktop.rs` |
 | archive detection, listing, extraction | `crates/core/src/archive/` |
 | image metadata and image directory lists | `crates/core/src/image.rs` |
@@ -119,6 +143,21 @@ egui views (crates/ui/src)  ──►  aperture-core
     children's public items from the parent so existing paths keep
     working). Do not game the count by collapsing lines or moving code
     into comments/strings.
+
+## Folder viewer
+
+- Quiet refreshes preserve active edits, filters and cursor identity.
+  Coalesce watcher events during scans and while another tab is active.
+  Only explicit file opens may launch programs. Restore and history
+  navigation are directory-only.
+- Transfer cleanup owns only private staging paths. Publish without
+  replacement and retain published copies if source cleanup fails.
+- Cancelled moves restore earlier renames without replacement and discard
+  cross-device staging. Keep rollback data in memory only. Verify with
+  `cargo test -p aperture-core cancel_real_cross_device_batch_then_retry -- --ignored`
+  when /dev/shm and the temporary directory are writable on different devices.
+- Keep mount observation read-only. Independent workers probe places
+  and monitor mount changes even when the folder viewer is idle.
 
 ## Adding a feature
 

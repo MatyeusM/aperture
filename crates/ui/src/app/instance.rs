@@ -19,6 +19,9 @@ use super::{ApertureApp, normalized, resolve_dark, system_dark};
 
 impl ApertureApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
+        Self::with_request(cc, crate::Startup::Open(initial_path))
+    }
+    pub(crate) fn with_request(cc: &eframe::CreationContext<'_>, request: crate::Startup) -> Self {
         let ctx = &cc.egui_ctx;
         crate::fonts::install(ctx);
 
@@ -29,24 +32,54 @@ impl ApertureApp {
             .flatten()
             .unwrap_or_else(CoreTheme::builtin);
         let system_dark = system_dark(ctx);
+        let mut app = Self::model(system, settings, core_theme, system_dark);
+        app.tokens.apply(ctx);
+        app.settings_tx = super::settings::writer(app.task_tx.clone());
+        app.place_probes = aperture_core::places::places_for_with(
+            &app.system,
+            &app.settings.place_usage,
+            &app.place_dirs,
+        )
+        .into_iter()
+        .filter(|place| !place.always_visible())
+        .map(|place| worker::spawn_place_probe(app.task_tx.clone(), place))
+        .collect();
+        app.sidebar_probes = worker::spawn_sidebar(app.task_tx.clone());
+        app.refresh_places();
+
+        app.start_request(request);
+        app
+    }
+
+    pub(super) fn start_request(&mut self, request: crate::Startup) {
+        match request {
+            crate::Startup::Open(Some(path)) => self.start_scan(path, true),
+            crate::Startup::Open(None) => {
+                self.scan(self.settings.restore_path(&self.system), true, false)
+            }
+            crate::Startup::Folder(path) => self.scan(path, true, false),
+            crate::Startup::Reveal {
+                folder,
+                items,
+                properties,
+            } => {
+                self.scan(folder, true, false);
+                self.reveal = Some((items, properties));
+            }
+        }
+    }
+
+    pub(super) fn model(
+        system: aperture_core::system::SystemInfo,
+        settings: Settings,
+        core_theme: CoreTheme,
+        system_dark: bool,
+    ) -> Self {
         let dark = resolve_dark(settings.theme, system_dark, &core_theme);
         let tokens = Tokens::from_core(&core_theme, dark, settings.animations);
-        tokens.apply(ctx);
-
         let (scan_tx, scan_rx) = channel();
         let (task_tx, task_rx) = channel::<TaskEvent>();
-
         let place_dirs = aperture_core::XdgDirs::detect();
-        let place_candidates =
-            aperture_core::places::places_for_with(&system, &settings.place_usage, &place_dirs);
-        let place_probes = place_candidates
-            .into_iter()
-            .filter(|place| !place.always_visible())
-            .map(|place| worker::spawn_place_probe(task_tx.clone(), place))
-            .collect();
-        worker::spawn_devices(task_tx.clone());
-        worker::spawn_trash_empty(task_tx.clone());
-
         let sidebar_px = Animated::new(
             if settings.sidebar_visible {
                 tokens.sidebar_width
@@ -56,7 +89,7 @@ impl ApertureApp {
             tokens.duration(tokens.slow_ms),
         );
 
-        let mut app = Self {
+        Self {
             tokens,
             core_theme,
             settings,
@@ -65,10 +98,13 @@ impl ApertureApp {
             places: Vec::new(),
             place_dirs,
             visible_places: Default::default(),
-            place_probes,
+            place_probes: Vec::new(),
+            sidebar_probes: Vec::new(),
             devices: Vec::new(),
             trash_empty: true,
             listing: Listing::default(),
+            reveal: None,
+            scroll_to_reveal: false,
             visible: Vec::new(),
             filter: String::new(),
             back_stack: Vec::new(),
@@ -89,8 +125,11 @@ impl ApertureApp {
             scan_tx_keep: scan_tx,
             scan_rx,
             task_rx,
+            settings_tx: channel().0,
             task_tx,
             generation: 0,
+            scan_cancel: Default::default(),
+            refresh_pending: false,
             watcher: std::sync::Arc::new(std::sync::Mutex::new(None)),
             watcher_generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             path_editing: false,
@@ -105,6 +144,7 @@ impl ApertureApp {
             next_op_id: 0,
             clipboard: Vec::new(),
             clipboard_cut: false,
+            clipboard_version: 0,
             icons: IconCache::default(),
             hovers: HoverFades::default(),
             sidebar_px,
@@ -126,12 +166,7 @@ impl ApertureApp {
             archive_caret: None,
             marquee: None,
             last_click: None,
-        };
-        let initial = initial_path.unwrap_or_else(|| app.settings.restore_path(&app.system));
-        app.refresh_places();
-        app.probe_places();
-        app.start_scan(initial, true);
-        app
+        }
     }
 
     pub fn refresh_places(&mut self) {

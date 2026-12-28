@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use aperture_core::entry::FileKind;
 use eframe::egui::{self, Context};
 
 use crate::state::TabKind;
@@ -42,8 +41,18 @@ impl ApertureApp {
                 ScanEvent::Final {
                     generation,
                     listing,
+                    errors,
                 } => {
                     if generation == self.generation {
+                        let cursor = self.cursor_paths();
+                        if self.listing.streaming
+                            && self.reveal.is_none()
+                            && self.settings.last_path.as_ref() != Some(&listing.path)
+                        {
+                            self.settings.last_path = Some(listing.path.clone());
+                            self.persist_settings();
+                        }
+                        self.listing.skipped = errors;
                         self.listing.path = listing.path;
                         self.listing.entries = listing.entries;
                         self.listing.names = listing.names;
@@ -54,10 +63,25 @@ impl ApertureApp {
                         self.listing.loaded = true;
                         self.listing.error = None;
                         self.listing.load_started = None;
-                        self.rebuild_visible();
+                        self.rebuild_visible(cursor);
                         self.prune_selection();
-                        // Bounded folder-count pass + device refresh
-                        // on workers (never the UI thread).
+                        self.apply_reveal();
+                        if let Some(crate::state::InlineEdit {
+                            kind: crate::state::EditKind::Rename(path),
+                            ..
+                        }) = &self.edit
+                            && !self
+                                .visible
+                                .iter()
+                                .any(|&i| self.listing.path_at(i) == *path)
+                        {
+                            self.edit = None;
+                            self.toast = Some(crate::state::Toast::show(
+                                "Rename cancelled because the item is no longer visible",
+                                true,
+                            ));
+                        }
+                        // Count children off the UI thread.
                         let folders: Vec<(usize, PathBuf)> = self
                             .listing
                             .entries
@@ -72,9 +96,10 @@ impl ApertureApp {
                                 generation,
                                 folders,
                                 self.settings.show_hidden,
+                                self.scan_cancel.clone(),
                             );
                         }
-                        worker::spawn_devices(self.task_tx.clone());
+
                         self.probe_places();
                     }
                 }
@@ -90,11 +115,22 @@ impl ApertureApp {
                         self.listing.error = Some(message);
                     }
                 }
-                ScanEvent::File { generation, path } => {
+                ScanEvent::File {
+                    generation,
+                    path,
+                    kind,
+                } => {
                     if generation == self.generation {
-                        self.listing.loading = false;
-                        self.listing.load_started = None;
-                        worker::spawn_classify(self.task_tx.clone(), path);
+                        let parent = path
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .unwrap_or(std::path::Path::new("."))
+                            .to_owned();
+                        if self.back_stack.last() == Some(&parent) {
+                            self.back_stack.pop();
+                        }
+                        self.scan(parent, true, false);
+                        self.open_classified(path, kind);
                     }
                 }
             }
@@ -120,33 +156,17 @@ impl ApertureApp {
                 }
                 TaskEvent::Devices(devices) => self.devices = devices,
                 TaskEvent::TrashEmpty(empty) => self.trash_empty = empty,
-                TaskEvent::WatchChanged => {
-                    if self.is_browser_active() && !self.listing.loading {
-                        self.reload_quiet();
-                    }
+                TaskEvent::SettingsError(message) => {
+                    self.toast = Some(crate::state::Toast::show(message, true))
                 }
-                TaskEvent::Classified {
-                    path,
-                    is_dir,
-                    is_image,
-                    is_archive,
-                    is_executable,
-                    is_desktop,
-                } => {
-                    let kind = if is_dir {
-                        FileKind::Folder
-                    } else if is_image {
-                        FileKind::Image
-                    } else if is_archive {
-                        FileKind::Archive
-                    } else if is_desktop {
-                        FileKind::Desktop
-                    } else if is_executable {
-                        FileKind::Executable
-                    } else {
-                        FileKind::Other
-                    };
-                    self.open_classified(path, kind);
+                TaskEvent::WatchChanged(generation) => {
+                    if generation
+                        == self
+                            .watcher_generation
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        self.refresh_pending = true;
+                    }
                 }
                 TaskEvent::ImageLoaded {
                     path,
@@ -254,11 +274,15 @@ impl ApertureApp {
                 }
                 TaskEvent::OpDone {
                     id,
-                    label,
-                    result,
+                    outcome,
                     refresh,
-                } => self.on_op_done(id, label, result, refresh),
+                    moved,
+                } => self.on_op_done(id, outcome, refresh, moved),
             }
+        }
+        if self.refresh_pending && self.is_browser_active() && !self.listing.loading {
+            self.refresh_pending = false;
+            self.reload_quiet();
         }
         if let Some(toast) = &self.toast
             && Instant::now() >= toast.expires
@@ -284,14 +308,5 @@ impl ApertureApp {
             .map(|i| self.listing.path_at(i))
             .collect();
         self.selection.paths.retain(|p| existing.contains(p));
-        if let Some(caret) = self.selection.caret
-            && caret >= self.visible.len()
-        {
-            self.selection.caret = if self.visible.is_empty() {
-                None
-            } else {
-                Some(self.visible.len() - 1)
-            };
-        }
     }
 }

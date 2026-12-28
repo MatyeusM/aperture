@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 /// A user-facing filesystem error.
 #[derive(Debug, thiserror::Error)]
 pub enum FsError {
+    #[error("Operation cancelled")]
+    Cancelled,
     #[error("“{0}” does not exist")]
     NotFound(PathBuf),
     #[error("Permission denied: “{0}”")]

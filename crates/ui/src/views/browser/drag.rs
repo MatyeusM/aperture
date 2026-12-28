@@ -107,16 +107,7 @@ impl ApertureApp {
         });
         match target {
             Some(dir) => {
-                let paths = drag.paths.clone();
-                self.spawn_op(
-                    if copy { "Copying…" } else { "Moving…" },
-                    true,
-                    move || {
-                        aperture_core::ops::transfer(&paths, &dir, !copy)
-                            .map(|created| format!("{} item(s) ready", created.len()))
-                            .map_err(|e| e.to_string())
-                    },
-                );
+                self.start_transfer(drag.paths, dir, !copy, None);
             }
             None => {
                 // Released outside the window. winit/eframe expose no
@@ -129,6 +120,7 @@ impl ApertureApp {
                     .collect::<Vec<_>>()
                     .join("\n");
                 ctx.copy_text(uris);
+                self.clipboard_version += 1;
                 self.clipboard = drag.paths.clone();
                 self.clipboard_cut = false;
                 self.toast = Some(crate::state::Toast::show(

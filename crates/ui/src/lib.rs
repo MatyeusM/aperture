@@ -23,6 +23,22 @@ pub mod worker;
 /// Run the Aperture window. `initial_path` is an optional folder (or
 /// file) from the command line, as passed by "Open in new window".
 pub fn run(initial_path: Option<PathBuf>) -> eframe::Result {
+    run_request(Startup::Open(initial_path))
+}
+
+/// Desktop reveal requests must never launch a file, even if its parent
+/// has been replaced since the request was made.
+pub enum Startup {
+    Open(Option<PathBuf>),
+    Folder(PathBuf),
+    Reveal {
+        folder: PathBuf,
+        items: Vec<PathBuf>,
+        properties: bool,
+    },
+}
+
+pub fn run_request(request: Startup) -> eframe::Result {
     let viewport = ViewportBuilder::default()
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([760.0, 480.0])
@@ -37,6 +53,6 @@ pub fn run(initial_path: Option<PathBuf>) -> eframe::Result {
     eframe::run_native(
         "Aperture",
         options,
-        Box::new(move |cc| Ok(Box::new(app::ApertureApp::new(cc, initial_path)))),
+        Box::new(move |cc| Ok(Box::new(app::ApertureApp::with_request(cc, request)))),
     )
 }

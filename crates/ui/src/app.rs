@@ -31,6 +31,8 @@ mod open;
 mod selection;
 mod settings;
 mod tabs;
+#[cfg(test)]
+mod tests;
 
 /// Last browser viewport geometry, captured during paint so keyboard
 /// movement and view-mode switching can do page/anchor maths without
@@ -54,9 +56,12 @@ pub struct ApertureApp {
     visible_places: HashSet<String>,
     place_probes: Vec<std::sync::mpsc::SyncSender<()>>,
     pub devices: Vec<Device>,
+    sidebar_probes: Vec<std::sync::mpsc::SyncSender<()>>,
     pub trash_empty: bool,
 
     pub listing: Listing,
+    reveal: Option<(Vec<PathBuf>, bool)>,
+    pub(crate) scroll_to_reveal: bool,
     pub visible: Vec<usize>,
     pub filter: String,
     pub back_stack: Vec<PathBuf>,
@@ -89,6 +94,9 @@ pub struct ApertureApp {
     pub task_rx: Receiver<TaskEvent>,
     pub task_tx: std::sync::mpsc::Sender<TaskEvent>,
     pub generation: u64,
+    scan_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    refresh_pending: bool,
+    settings_tx: std::sync::mpsc::Sender<Settings>,
     /// Live folder watcher, installed from a worker into this
     /// slot (creation can block on a sleeping drive; see
     /// `worker::spawn_folder_watcher`). The generation counter
@@ -112,6 +120,7 @@ pub struct ApertureApp {
 
     pub clipboard: Vec<PathBuf>,
     pub clipboard_cut: bool,
+    pub(crate) clipboard_version: u64,
 
     pub icons: IconCache,
     pub hovers: HoverFades,
@@ -240,11 +249,7 @@ impl eframe::App for ApertureApp {
             && !self.listing.path.as_os_str().is_empty()
         {
             let dest = self.listing.path.clone();
-            self.spawn_op("Copying…", true, move || {
-                aperture_core::ops::transfer(&dropped, &dest, false)
-                    .map(|created| format!("{} item(s) ready", created.len()))
-                    .map_err(|e| e.to_string())
-            });
+            self.start_transfer(dropped, dest, false, None);
         }
     }
 

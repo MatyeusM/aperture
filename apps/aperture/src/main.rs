@@ -1,11 +1,43 @@
-//! Aperture's shipped binary: a thin launcher over `aperture-ui`
-//! (the egui frontend). Settings, theme and session detection happen
-//! inside the UI crate at startup; an optional first argument is an
-//! initial folder or file ("Open in new window" passes a folder).
+//! Aperture launcher. FileManager1 requests use directory-only navigation.
+use aperture_ui::Startup;
+use std::path::PathBuf;
+
+fn request(mut args: impl Iterator<Item = PathBuf>) -> Result<Startup, &'static str> {
+    let Some(first) = args.next() else {
+        return Ok(Startup::Open(None));
+    };
+    match first.to_str() {
+        Some("--folder") => Ok(Startup::Folder(args.next().ok_or("Missing directory")?)),
+        Some("--select" | "--properties") => {
+            let items: Vec<_> = args
+                .map(|path| std::path::absolute(path).map_err(|_| "Invalid path"))
+                .collect::<Result<_, _>>()?;
+            let first_item = items.first().ok_or("Missing item")?;
+            let folder = first_item.parent().unwrap_or(first_item).to_owned();
+            if items
+                .iter()
+                .any(|path| path.parent().unwrap_or(path) != folder)
+            {
+                return Err("Select items in one folder at a time");
+            }
+            Ok(Startup::Reveal {
+                folder,
+                items,
+                properties: first.as_os_str() == "--properties",
+            })
+        }
+        Some("--") => Ok(Startup::Open(args.next())),
+        _ => Ok(Startup::Open(Some(first))),
+    }
+}
 
 fn main() {
-    let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
-    if let Err(error) = aperture_ui::run(initial) {
+    let request =
+        request(std::env::args_os().skip(1).map(PathBuf::from)).unwrap_or_else(|message| {
+            eprintln!("Aperture: {message}");
+            std::process::exit(2);
+        });
+    if let Err(error) = aperture_ui::run_request(request) {
         eprintln!("Aperture: {error}");
         std::process::exit(1);
     }

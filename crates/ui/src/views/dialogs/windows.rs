@@ -43,7 +43,8 @@ impl ApertureApp {
             ),
             Dialog::Shortcuts => (
                 "Keyboard shortcuts".to_owned(),
-                16.0 + 28.0 + 16.0 * 24.0 + 20.0 + 40.0 + 16.0,
+                (16.0 + 28.0 + SHORTCUTS.len() as f32 * 24.0 + 20.0 + 40.0 + 16.0)
+                    .min(window.height() - 16.0),
             ),
         };
         let panel = Rect::from_center_size(window.center(), vec2(width, panel_h));
@@ -225,6 +226,7 @@ impl ApertureApp {
                 }
             }
             Dialog::Shortcuts => {
+                let spacing = ((panel.max.y - 68.0 - y) / SHORTCUTS.len() as f32).min(24.0);
                 for (keys, what) in SHORTCUTS {
                     paint_text(
                         painter,
@@ -242,7 +244,7 @@ impl ApertureApp {
                         &font(FONT_BASE, F_MEDIUM),
                         p.text,
                     );
-                    y += 24.0;
+                    y += spacing;
                 }
                 let ok_rect = Rect::from_min_size(
                     pos2(panel.max.x - 16.0 - 110.0, panel.max.y - 16.0 - 40.0),

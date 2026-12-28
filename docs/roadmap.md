@@ -19,19 +19,22 @@
 - [ ] one browser tab per window; deduplicated archive and image tabs
 - [ ] list view with sortable columns
 - [ ] icons view with large type icons
-- [ ] places and mounted-devices sidebar, breadcrumbs, back/forward/up, path
+- [x] places and mounted-devices sidebar, breadcrumbs, back/forward/up, path
       entry, filter
-- [ ] streaming, cancellable navigation with a slow-volume state
-- [ ] multi-select and keyboard navigation
+- [x] streaming, cancellable navigation with a slow-volume state
+- [x] multi-select and keyboard navigation
 - [ ] copy/cut/paste with system clipboard integration
 - [ ] rename, new folder, trash delete, permanent delete, trash restore, properties
 - [ ] open with default app, open terminal here, copy path/name
 - [ ] drag and drop: internal move/copy, external drops, drag out
-- [x] current-directory watcher with debounced refresh
+- [x] current-directory watcher with debounced refresh and deferred updates
+      during scans and while viewing other tabs
+- [x] idle Places and Devices refresh without taking over mounting
+- [x] staged transfers, no-replace renames and partial cut recovery
 - [ ] browsable archives with internal navigation and extraction
 - [ ] single-image viewer with zoom, pan, previous/next, copy image
 - [ ] theme loading, hot reload, and the Edit theme action
-- [ ] settings persistence and session restore
+- [x] settings persistence and session restore
 - [ ] accessibility names, focus order, reduced motion
 - [ ] live Hyprland checks: list, icons, narrow window, drag/drop, clipboard
 

@@ -3,32 +3,56 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
 use crate::error::FsError;
 
 use super::{resolved, taken, unique_path};
 
+mod collision;
 mod copy;
+mod moves;
+mod queue;
+pub use collision::required_copy_space;
 mod rename;
 
-use copy::copy_recursive;
-use rename::move_path;
+use moves::Moves;
 pub(super) use rename::remove_recursive;
+pub(super) use rename::rename_checked;
 
 /// Shared progress state for one file operation. The worker updates the
-/// atomics; the Qt thread only reads them, so no filesystem work happens
+/// atomics; the UI thread only reads them, so no filesystem work happens
 /// there.
 #[derive(Default)]
 pub struct Job {
-    pub cancelled: AtomicBool,
+    phase: AtomicU8,
+    pub skipped: AtomicI32,
     pub done: AtomicI32,
     pub total: AtomicI32,
     pub bytes: AtomicI64,
     pub total_bytes: AtomicI64,
 }
 
+const ACTIVE: u8 = 0;
+const CANCELLED: u8 = 1;
+const COMMITTING: u8 = 2;
+
 impl Job {
+    /// A cancellation accepted here rules out source cleanup.
+    pub fn cancel(&self) -> bool {
+        self.phase
+            .compare_exchange(ACTIVE, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+    pub fn can_cancel(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == ACTIVE
+    }
+    fn commit(&self) -> bool {
+        self.phase
+            .compare_exchange(ACTIVE, COMMITTING, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
     /// -1 means indeterminate (measuring, or a single item).
     pub fn progress(&self) -> f64 {
         let bytes = self.total_bytes.load(Ordering::Relaxed);
@@ -39,19 +63,19 @@ impl Job {
         }
         let total = self.total.load(Ordering::Relaxed);
         if total > 1 {
-            return self.done.load(Ordering::Relaxed) as f64 / total as f64;
+            return (self.done.load(Ordering::Relaxed) as f64 / total as f64).min(1.0);
         }
         -1.0
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
+        self.phase.load(Ordering::Acquire) == CANCELLED
     }
 }
 
 /// Copy or move multiple sources into a destination directory.
 ///
-/// Collisions get a numbered name rather than overwriting. The returned paths
+/// Skip identical files across folders and number other collisions. Returned paths
 /// are the actual destinations.
 pub fn transfer(
     sources: &[PathBuf],
@@ -70,7 +94,22 @@ pub fn transfer(
 /// Used for progress denominators and free-space preflight —
 /// run on a worker, never the UI thread.
 pub fn transfer_totals(sources: &[PathBuf]) -> (u64, u64) {
-    fn walk(path: &Path, files: &mut u64, bytes: &mut u64) {
+    measure(sources, &Job::default())
+}
+
+pub fn plan_transfer(sources: &[PathBuf], moving: bool, job: &Job) -> (u64, u64) {
+    if moving {
+        (sources.len() as u64, 0)
+    } else {
+        measure(sources, job)
+    }
+}
+
+fn measure(sources: &[PathBuf], job: &Job) -> (u64, u64) {
+    fn walk(path: &Path, files: &mut u64, bytes: &mut u64, job: &Job) {
+        if job.is_cancelled() {
+            return;
+        }
         let Ok(metadata) = fs::symlink_metadata(path) else {
             return;
         };
@@ -80,7 +119,10 @@ pub fn transfer_totals(sources: &[PathBuf]) -> (u64, u64) {
         } else if kind.is_dir() {
             if let Ok(entries) = fs::read_dir(path) {
                 for entry in entries.flatten() {
-                    walk(&entry.path(), files, bytes);
+                    if job.is_cancelled() {
+                        break;
+                    }
+                    walk(&entry.path(), files, bytes, job);
                 }
             }
         } else {
@@ -92,7 +134,10 @@ pub fn transfer_totals(sources: &[PathBuf]) -> (u64, u64) {
     }
     let (mut files, mut bytes) = (0u64, 0u64);
     for source in sources {
-        walk(source, &mut files, &mut bytes);
+        if job.is_cancelled() {
+            break;
+        }
+        walk(source, &mut files, &mut bytes, job);
     }
     (files, bytes)
 }
@@ -118,7 +163,7 @@ pub fn transfer_with(
         destination,
         move_items,
         job,
-        transfer_totals(sources),
+        plan_transfer(sources, move_items, job),
     )
 }
 
@@ -130,72 +175,99 @@ pub fn transfer_planned(
     job: &Job,
     totals: (u64, u64),
 ) -> Result<Vec<PathBuf>, FsError> {
+    transfer_reporting(sources, destination, move_items, job, totals, |_| {})
+}
+
+/// Report completed sources once their results are final, including partial success.
+/// Skipped sources never count as completed moves.
+pub fn transfer_reporting(
+    sources: &[PathBuf],
+    destination: &Path,
+    move_items: bool,
+    job: &Job,
+    totals: (u64, u64),
+    mut completed: impl FnMut(&Path),
+) -> Result<Vec<PathBuf>, FsError> {
+    if job.is_cancelled() {
+        return Err(FsError::Cancelled);
+    }
     if !destination.is_dir() {
         return Err(FsError::NotADirectory(destination.to_path_buf()));
     }
-    // Reset so a reused Job cannot report the previous operation's counts.
+    // A caller may reuse a completed job sequentially. Never clear a
+    // pending cancellation, including a request made during planning.
+    let _ = job
+        .phase
+        .compare_exchange(COMMITTING, ACTIVE, Ordering::AcqRel, Ordering::Acquire);
     job.done.store(0, Ordering::Relaxed);
     job.bytes.store(0, Ordering::Relaxed);
     job.total
         .store(totals.0.min(i32::MAX as u64) as i32, Ordering::Relaxed);
     job.total_bytes.store(totals.1 as i64, Ordering::Relaxed);
 
-    let mut created = Vec::new();
-    for source in sources {
-        if job.is_cancelled() {
-            return Err(FsError::message("Operation cancelled"));
-        }
-        // Moving an item back onto its own folder is a no-op. Copying there is
-        // meaningful and keeps both files via the numbered name. A destination
-        // inside the source would recurse for copies, so always skip that.
-        // Compare resolved paths so a destination reached through a symlink
-        // alias of the source cannot bypass the guard.
-        let source_resolved = resolved(source);
-        let destination_resolved = resolved(destination);
-        let same_folder = (move_items && source.parent() == Some(destination))
-            || (move_items
-                && source
-                    .parent()
-                    .is_some_and(|parent| resolved(parent) == destination_resolved));
-        if same_folder
-            || destination_resolved == source_resolved
-            || destination_resolved.starts_with(&source_resolved)
-        {
-            continue;
-        }
-        // `taken` sees dangling symlinks, which this operation must be able
-        // to copy/move; `exists()` would report them missing.
-        if !taken(source) {
-            return Err(FsError::NotFound(source.clone()));
-        }
-        let name = source
-            .file_name()
-            .ok_or_else(|| FsError::message("Cannot transfer the filesystem root"))?;
-        let target = unique_path(&destination.join(name))?;
-        let target_preexisted = taken(&target);
-
-        let result = if move_items {
-            move_path(source, &target, job)
-        } else {
-            copy_recursive(source, &target, job)
-        };
-        if let Err(error) = result {
-            // Remove a partial target this operation created (never a
-            // pre-existing file a racer placed at the uniquified name),
-            // so a retry does not have to step over half a tree.
-            if !target_preexisted && taken(&target) {
-                let _ = remove_recursive(&target);
-            }
-            return Err(error);
-        }
-        created.push(target);
+    job.skipped.store(0, Ordering::Relaxed);
+    let mut moves = Moves::default();
+    if !move_items {
+        return queue::copy_batch(sources, destination, job, &mut completed);
     }
-    Ok(created)
+    let result = (|| -> Result<(), FsError> {
+        let dest = resolved(destination);
+        for source in sources {
+            let Some(name) = eligible(source, &dest, true, job)? else {
+                continue;
+            };
+            moves.prepare(source, &destination.join(name), job)?;
+            job.done.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    })();
+    moves.finish(job, result, &mut completed)
+}
+
+fn eligible<'a>(
+    source: &'a Path,
+    dest: &Path,
+    moving: bool,
+    job: &Job,
+) -> Result<Option<&'a std::ffi::OsStr>, FsError> {
+    if job.is_cancelled() {
+        return Err(FsError::Cancelled);
+    }
+    // Resolve parent aliases and prevent recursive copies into the source.
+    if (moving
+        && source
+            .parent()
+            .is_some_and(|parent| resolved(parent) == dest))
+        || dest.starts_with(resolved(source))
+    {
+        return Ok(None);
+    }
+    if !taken(source) {
+        return Err(FsError::NotFound(source.into()));
+    }
+    source
+        .file_name()
+        .map(Some)
+        .ok_or_else(|| FsError::message("Cannot transfer the filesystem root"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_plan_counts_roots_and_cancelled_copy_skips_walk() {
+        let src = tempfile::tempdir().unwrap();
+        for name in ["a", "b"] {
+            fs::write(src.path().join(name), b"data").unwrap();
+        }
+        let sources = [src.path().to_owned()];
+        let job = Job::default();
+        assert_eq!(plan_transfer(&sources, true, &job), (1, 0));
+        assert_eq!(plan_transfer(&sources, false, &job), (2, 8));
+        assert!(job.cancel());
+        assert_eq!(plan_transfer(&sources, false, &job), (0, 0));
+    }
 
     #[test]
     fn totals_count_tree_files_and_bytes() {
@@ -219,7 +291,7 @@ mod tests {
         let dest = tempfile::tempdir().unwrap();
         fs::write(src.path().join("a.txt"), b"data").unwrap();
         let job = Job::default();
-        job.cancelled.store(true, Ordering::Relaxed);
+        assert!(job.cancel());
         let result = transfer_with(&[src.path().join("a.txt")], dest.path(), false, &job);
         assert!(result.is_err());
         assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);

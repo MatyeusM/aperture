@@ -95,7 +95,7 @@ impl ApertureApp {
             .is_some_and(|e| matches!(e.as_str(), "exe" | "msi" | "bat" | "cmd" | "com"));
         let mut items: Vec<MenuEntry> = Vec::new();
         if !is_multi && (is_dir || is_archive || is_image || is_desktop) {
-            items.push(MenuEntry::item("Open", MenuAction::OpenRow(vi)));
+            items.push(MenuEntry::item("Open", MenuAction::OpenRow(path.clone())));
         } else if !is_multi && !is_dir {
             let app_name = if is_exe {
                 Some("Wine".to_string())
@@ -108,7 +108,7 @@ impl ApertureApp {
                 Some(name) => format!("Open with {name}"),
                 None => "Open with default application".into(),
             };
-            items.push(MenuEntry::item(label, MenuAction::OpenRow(vi)));
+            items.push(MenuEntry::item(label, MenuAction::OpenRow(path.clone())));
         }
         if !is_multi && is_dir {
             items.push(MenuEntry::item(
@@ -138,7 +138,10 @@ impl ApertureApp {
         }
         items.push(MenuEntry::separator());
         if !is_multi && !self.is_trash() {
-            items.push(MenuEntry::item("Rename", MenuAction::RenameRow(vi)));
+            items.push(MenuEntry::item(
+                "Rename",
+                MenuAction::RenameRow(path.clone()),
+            ));
         }
         if (is_dir || is_multi) && !self.is_trash() {
             if is_multi {
@@ -149,7 +152,7 @@ impl ApertureApp {
             } else {
                 items.push(MenuEntry::item(
                     "Create Archive",
-                    MenuAction::CreateArchiveRow(vi),
+                    MenuAction::CreateArchiveRow(path.clone()),
                 ));
             }
         }

@@ -11,7 +11,12 @@ use crate::error::FsError;
 
 use super::Job;
 
-pub(super) fn copy_recursive(source: &Path, target: &Path, job: &Job) -> Result<(), FsError> {
+pub(super) fn copy_recursive(
+    source: &Path,
+    target: &Path,
+    job: &Job,
+    manifest: &mut Option<Manifest>,
+) -> Result<(), FsError> {
     /// Try a filesystem reflink (CoW clone) of `reader`'s file into the
     /// freshly created empty `writer`. Returns false on any failure —
     /// unsupported filesystem, cross-device, read-only target — leaving
@@ -32,17 +37,22 @@ pub(super) fn copy_recursive(source: &Path, target: &Path, job: &Job) -> Result<
     }
 
     if job.is_cancelled() {
-        return Err(FsError::message("Operation cancelled"));
+        return Err(FsError::Cancelled);
     }
     let metadata = fs::symlink_metadata(source).map_err(|error| FsError::io(source, error))?;
 
+    if let Some(entries) = manifest {
+        entries.0.push((source.to_owned(), metadata.clone()));
+    }
     if metadata.file_type().is_symlink() {
         let link = fs::read_link(source).map_err(|error| FsError::io(source, error))?;
         #[cfg(unix)]
         std::os::unix::fs::symlink(link, target).map_err(|error| FsError::io(target, error))?;
         #[cfg(not(unix))]
         fs::copy(source, target).map_err(|error| FsError::io(source, error))?;
-        job.done.fetch_add(1, Ordering::Relaxed);
+        if manifest.is_none() {
+            job.done.fetch_add(1, Ordering::Relaxed);
+        }
         return Ok(());
     }
 
@@ -51,7 +61,7 @@ pub(super) fn copy_recursive(source: &Path, target: &Path, job: &Job) -> Result<
         for child in fs::read_dir(source).map_err(|error| FsError::io(source, error))? {
             let child = child.map_err(|error| FsError::io(source, error))?;
             let child_target = target.join(child.file_name());
-            copy_recursive(&child.path(), &child_target, job)?;
+            copy_recursive(&child.path(), &child_target, job, manifest)?;
         }
         // Preserve the directory's own mode (a private 0700 folder must not
         // silently become world-traversable under a 022 umask). Applied
@@ -96,7 +106,7 @@ pub(super) fn copy_recursive(source: &Path, target: &Path, job: &Job) -> Result<
         let mut buffer = vec![0u8; 1024 * 1024];
         loop {
             if job.is_cancelled() {
-                return Err(FsError::message("Operation cancelled"));
+                return Err(FsError::Cancelled);
             }
             let read = reader
                 .read(&mut buffer)
@@ -110,9 +120,93 @@ pub(super) fn copy_recursive(source: &Path, target: &Path, job: &Job) -> Result<
             job.bytes.fetch_add(read as i64, Ordering::Relaxed);
         }
     }
+    if manifest.is_some() {
+        writer.sync_all().map_err(|e| FsError::io(target, e))?;
+    }
     drop(writer);
     fs::set_permissions(target, metadata.permissions())
         .map_err(|error| FsError::io(target, error))?;
-    job.done.fetch_add(1, Ordering::Relaxed);
+    if manifest.is_none() {
+        job.done.fetch_add(1, Ordering::Relaxed);
+    }
     Ok(())
+}
+
+/// Record sources before reading. Verify the whole tree before deleting
+/// anything, then recheck each leaf and only remove empty directories.
+#[derive(Default)]
+pub(super) struct Manifest(Vec<(std::path::PathBuf, fs::Metadata)>);
+impl Manifest {
+    pub(super) fn remove_sources(self) -> Result<(), FsError> {
+        self.remove_with(|path, is_dir| {
+            if is_dir {
+                fs::remove_dir(path)
+            } else {
+                fs::remove_file(path)
+            }
+        })
+    }
+
+    fn remove_with(
+        self,
+        mut remove: impl FnMut(&Path, bool) -> std::io::Result<()>,
+    ) -> Result<(), FsError> {
+        for (path, before) in &self.0 {
+            verify(path, before, false)?;
+        }
+        for (path, before) in self.0.into_iter().rev() {
+            verify(&path, &before, before.is_dir())?;
+            remove(&path, before.is_dir()).map_err(|e| FsError::io(&path, e))?;
+        }
+        Ok(())
+    }
+}
+fn verify(path: &Path, before: &fs::Metadata, children_removed: bool) -> Result<(), FsError> {
+    let now = fs::symlink_metadata(path).map_err(|e| FsError::io(path, e))?;
+    #[cfg(unix)]
+    let same = {
+        use std::os::unix::fs::MetadataExt;
+        now.dev() == before.dev() && now.ino() == before.ino()
+    };
+    #[cfg(not(unix))]
+    let same = now.file_type() == before.file_type();
+    if same
+        && (children_removed
+            || (now.len() == before.len()
+                && now.modified().is_ok()
+                && now.modified().ok() == before.modified().ok()))
+    {
+        Ok(())
+    } else {
+        Err(FsError::message(format!(
+            "{} changed during the move",
+            path.display()
+        )))
+    }
+}
+
+#[test]
+fn failure_halfway_through_cleanup_keeps_published_files() {
+    let root = tempfile::tempdir().unwrap();
+    let src = root.path().join("source");
+    let dst = root.path().join("published");
+    fs::create_dir(&src).unwrap();
+    for name in ["one", "two"] {
+        fs::write(src.join(name), name).unwrap();
+    }
+    let mut manifest = Some(Manifest::default());
+    copy_recursive(&src, &dst, &Job::default(), &mut manifest).unwrap();
+    let mut removed = false;
+    let result = manifest.unwrap().remove_with(|path, _| {
+        if removed {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        removed = true;
+        fs::remove_file(path)
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read_dir(src).unwrap().count(), 1);
+    for name in ["one", "two"] {
+        assert_eq!(fs::read_to_string(dst.join(name)).unwrap(), name);
+    }
 }

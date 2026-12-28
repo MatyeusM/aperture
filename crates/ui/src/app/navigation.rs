@@ -18,8 +18,7 @@ impl ApertureApp {
             self.back_stack.push(self.listing.path.clone());
             self.forward_stack.clear();
         }
-        self.settings.last_path = Some(path.clone());
-        self.persist_settings();
+
         self.start_scan(path, true);
     }
 
@@ -28,7 +27,7 @@ impl ApertureApp {
             if !self.listing.path.as_os_str().is_empty() {
                 self.forward_stack.push(self.listing.path.clone());
             }
-            self.start_scan(path, true);
+            self.scan(path, true, false);
         }
     }
 
@@ -37,7 +36,7 @@ impl ApertureApp {
             if !self.listing.path.as_os_str().is_empty() {
                 self.back_stack.push(self.listing.path.clone());
             }
-            self.start_scan(path, true);
+            self.scan(path, true, false);
         }
     }
 
@@ -51,15 +50,31 @@ impl ApertureApp {
     /// (navigation); quiet reloads keep showing the old listing until
     /// the sorted final arrives.
     pub(super) fn start_scan(&mut self, path: PathBuf, fresh: bool) {
+        self.scan(path, fresh, fresh);
+    }
+
+    pub(super) fn scan(&mut self, path: PathBuf, fresh: bool, allow_file: bool) {
+        if !fresh && self.watcher.lock().is_ok_and(|slot| slot.is_none()) {
+            self.restart_watcher(&path);
+        }
+        self.scan_cancel.store(true, Ordering::Relaxed);
+        self.scan_cancel = Default::default();
         self.generation += 1;
         let generation = self.generation;
-        self.filter.clear();
-        self.path_editing = false;
-        self.edit = None;
-        self.popup = None;
-        self.hover_entry = None;
-        self.close_preview();
         if fresh {
+            self.reveal = None;
+            self.scroll_to_reveal = false;
+            self.refresh_pending = false;
+            self.last_click = None;
+            self.marquee = None;
+            self.drag = None;
+            self.filter.clear();
+            self.path_editing = false;
+            self.edit = None;
+            self.popup = None;
+            self.hover_entry = None;
+            self.close_preview();
+            self.restart_watcher(&path);
             self.listing = Listing {
                 path: path.clone(),
                 loading: true,
@@ -76,12 +91,14 @@ impl ApertureApp {
             self.listing.load_started = Some(Instant::now());
             self.listing.error = None;
         }
-        self.restart_watcher(&path);
         worker::spawn_scan(
             self.scan_tx_keep.clone(),
             generation,
             path,
             self.listing_options(),
+            self.scan_cancel.clone(),
+            allow_file,
+            fresh,
         );
     }
 
@@ -102,10 +119,10 @@ impl ApertureApp {
         // startup, delayed the first paint (and the window)
         // until the restored path's drive answered. The loading
         // state must paint immediately instead.
+        let generation = self.watcher_generation.fetch_add(1, Ordering::SeqCst) + 1;
         if let Ok(mut slot) = self.watcher.lock() {
             *slot = None;
         }
-        let generation = self.watcher_generation.fetch_add(1, Ordering::SeqCst) + 1;
         worker::spawn_folder_watcher(
             self.task_tx.clone(),
             Arc::clone(&self.watcher),
@@ -119,21 +136,26 @@ impl ApertureApp {
         if self.filter == filter {
             return;
         }
+        let cursor = self.cursor_paths();
         self.filter = filter.to_owned();
-        self.rebuild_visible();
-        if let Some(caret) = self.selection.caret
-            && caret >= self.visible.len()
-        {
-            self.selection.caret = if self.visible.is_empty() {
-                None
-            } else {
-                Some(self.visible.len() - 1)
-            };
-        }
+        self.rebuild_visible(cursor);
     }
 
-    pub fn rebuild_visible(&mut self) {
+    pub(super) fn cursor_paths(&self) -> [Option<PathBuf>; 2] {
+        [self.selection.caret, self.selection.anchor]
+            .map(|i| i.and_then(|i| self.path_at_visible(i)))
+    }
+
+    pub(super) fn rebuild_visible(&mut self, cursor: [Option<PathBuf>; 2]) {
         self.visible = compute_visible(&self.listing, &self.filter);
+        [self.selection.caret, self.selection.anchor] = cursor.map(|path| {
+            path.and_then(|p| {
+                self.visible
+                    .iter()
+                    .position(|&i| self.listing.path_at(i) == p)
+            })
+        });
+        self.last_click = None;
     }
 
     pub(super) fn append_visible_from(&mut self, start: usize) {

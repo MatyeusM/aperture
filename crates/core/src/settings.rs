@@ -141,9 +141,11 @@ impl Settings {
         }
         let text = toml::to_string_pretty(self)
             .map_err(|error| FsError::message(format!("Could not encode settings: {error}")))?;
-        let temp = path.with_extension("toml.tmp");
-        fs::write(&temp, text).map_err(|error| FsError::io(&temp, error))?;
-        fs::rename(&temp, path).map_err(|error| FsError::io(path, error))?;
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let mut temp =
+            tempfile::NamedTempFile::new_in(parent).map_err(|e| FsError::io(parent, e))?;
+        std::io::Write::write_all(&mut temp, text.as_bytes()).map_err(|e| FsError::io(path, e))?;
+        temp.persist(path).map_err(|e| FsError::io(path, e.error))?;
         Ok(())
     }
 

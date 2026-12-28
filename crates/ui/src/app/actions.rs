@@ -15,7 +15,7 @@ impl ApertureApp {
         F: FnOnce() -> Result<String, String> + Send + 'static,
     {
         let id = self.register_op(label, None, false, None);
-        worker::spawn_op(self.task_tx.clone(), id, label, refresh, work);
+        worker::spawn_op(self.task_tx.clone(), id, refresh, work);
     }
 
     /// Register a running operation chip; returns its id, carried
@@ -35,6 +35,8 @@ impl ApertureApp {
             dest,
             job,
             cancellable,
+            origin: self.listing.path.clone(),
+            cut_version: None,
         });
         id
     }
@@ -93,7 +95,7 @@ impl ApertureApp {
                 self.begin_opening(path.clone());
                 let tx = self.task_tx.clone();
                 let id = self.register_op("Opening…", None, false, None);
-                worker::spawn_op(tx, id, "", false, move || {
+                worker::spawn_op(tx, id, false, move || {
                     aperture_core::ops::open_terminal(&path)
                         .map(|_| String::new())
                         .map_err(|e| e.to_string())
@@ -103,7 +105,7 @@ impl ApertureApp {
                 self.begin_opening(path.clone());
                 let tx = self.task_tx.clone();
                 let id = self.register_op("Opening…", None, false, None);
-                worker::spawn_op(tx, id, "", false, move || {
+                worker::spawn_op(tx, id, false, move || {
                     aperture_core::ops::open_in_new_instance(&path)
                         .map(|_| String::new())
                         .map_err(|e| e.to_string())
@@ -135,7 +137,15 @@ impl ApertureApp {
                 self.sidebar_px
                     .set_target(target, self.tokens.duration(self.tokens.slow_ms));
             }
-            MenuAction::OpenRow(vi) => self.open_row(vi),
+            MenuAction::OpenRow(path) => {
+                if let Some(vi) = self
+                    .visible
+                    .iter()
+                    .position(|&i| self.listing.path_at(i) == path)
+                {
+                    self.open_row(vi);
+                }
+            }
             MenuAction::ExtractHere(path) => {
                 self.spawn_op("Extracting…", true, move || {
                     let dest = aperture_core::archive::default_extract_dir(&path);
@@ -162,23 +172,17 @@ impl ApertureApp {
                     });
                 }
             }
-            MenuAction::RenameRow(vi) => {
-                if let Some(path) = self.path_at_visible(vi) {
-                    self.edit = Some(InlineEdit {
-                        kind: EditKind::Rename(path.clone()),
-                        text: path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                        focus_requested: true,
-                    });
-                }
+            MenuAction::RenameRow(path) => {
+                self.edit = Some(InlineEdit {
+                    kind: EditKind::Rename(path.clone()),
+                    text: path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    focus_requested: true,
+                });
             }
-            MenuAction::CreateArchiveRow(vi) => {
-                if let Some(path) = self.path_at_visible(vi) {
-                    self.create_archive(vec![path]);
-                }
-            }
+            MenuAction::CreateArchiveRow(path) => self.create_archive(vec![path]),
             MenuAction::CreateArchiveSelection => {
                 let paths = self.visible_selected_paths();
                 if !paths.is_empty() {
@@ -270,42 +274,38 @@ impl ApertureApp {
         }
     }
 
-    /// Retire a finished operation: clears its chip, toasts the
-    /// outcome (cancelled transfers get their own message), and
-    /// refreshes-trash state for trash ops.
     pub(crate) fn on_op_done(
         &mut self,
         id: u64,
-        label: String,
-        result: Result<String, String>,
+        outcome: worker::Outcome,
         refresh: bool,
+        moved: Vec<PathBuf>,
     ) {
-        self.remove_op(id);
-        self.probe_places();
-        match result {
-            Ok(msg) => {
-                if !msg.is_empty() {
-                    self.toast = Some(Toast::show(msg, false));
-                }
-                if refresh {
-                    self.reload_quiet();
-                }
-                if label == "Moving to trash…" || label == "Restoring…" {
-                    worker::spawn_trash_empty(self.task_tx.clone());
-                }
+        let Some(index) = self.ops.iter().position(|op| op.id == id) else {
+            return;
+        };
+        let op = self.ops.remove(index);
+        if op.cut_version == Some(self.clipboard_version) {
+            let moved: std::collections::HashSet<_> = moved.into_iter().collect();
+            self.clipboard.retain(|p| !moved.contains(p));
+            self.clipboard_cut = !self.clipboard.is_empty();
+        }
+        if refresh {
+            self.probe_places();
+            for probe in &self.sidebar_probes {
+                let _ = probe.try_send(());
             }
-            Err(msg) if msg == crate::worker::OP_CANCELLED => {
-                self.toast = Some(Toast::show("Copy cancelled", false));
-                if refresh {
-                    self.reload_quiet();
-                }
+            if op.origin == self.listing.path || op.dest.as_ref() == Some(&self.listing.path) {
+                self.refresh_pending = true;
             }
-            Err(msg) => {
-                self.toast = Some(Toast::show(msg, true));
-                if refresh {
-                    self.reload_quiet();
-                }
+        }
+        match outcome {
+            worker::Outcome::Done(msg) if !msg.is_empty() => {
+                self.toast = Some(Toast::show(msg, false))
             }
+            worker::Outcome::Done(_) => {}
+            worker::Outcome::Cancelled(message) => self.toast = Some(Toast::show(message, false)),
+            worker::Outcome::Failed(msg) => self.toast = Some(Toast::show(msg, true)),
         }
     }
 }

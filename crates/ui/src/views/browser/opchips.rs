@@ -1,8 +1,8 @@
 //! Operation toasts in the browser page's top-right corner: one
 //! row per running operation, the slow-scan waiting row on top.
 //! Progress itself is shown on the full-width separator stack
-//! under the toolbar (see `paint_browser`). Copies get a
-//! cancel button (moves never do); clicking a row with a
+//! under the toolbar (see `paint_browser`). Transfers get a
+//! cancel button until finalization; clicking a row with a
 //! destination opens that folder. Rows persist until their
 //! operation completes.
 
@@ -21,6 +21,7 @@ impl ApertureApp {
         let font_id = font(FONT_SM, F_MEDIUM);
 
         struct Chip {
+            id: u64,
             label: String,
             dest: Option<std::path::PathBuf>,
             cancel_job: Option<std::sync::Arc<aperture_core::ops::Job>>,
@@ -29,13 +30,21 @@ impl ApertureApp {
             .ops
             .iter()
             .map(|op| Chip {
-                label: if op.progress() >= 0.0 {
+                id: op.id,
+                label: if op.job.as_ref().is_some_and(|job| job.is_cancelled()) {
+                    "Cancelling…".into()
+                } else if op.job.as_ref().is_some_and(|job| !job.can_cancel()) {
+                    "Finishing move…".into()
+                } else if op.progress() >= 0.0 {
                     format!("{} — {}%", op.label, (op.progress() * 100.0) as i32)
                 } else {
                     op.label.clone()
                 },
                 dest: op.dest.clone(),
-                cancel_job: op.cancellable.then(|| op.job.clone()).flatten(),
+                cancel_job: op
+                    .job
+                    .clone()
+                    .filter(|job| op.cancellable && job.can_cancel()),
             })
             .collect();
         if self.listing.waiting_for_drive() {
@@ -43,6 +52,7 @@ impl ApertureApp {
             chips.insert(
                 0,
                 Chip {
+                    id: 0,
                     label: "Waiting for drive…".into(),
                     dest: None,
                     cancel_job: None,
@@ -85,7 +95,7 @@ impl ApertureApp {
             if chip.dest.is_some() {
                 let body = ui.interact(
                     chip_rect,
-                    eframe::egui::Id::unique(("op-chip", chip.label.as_str())),
+                    eframe::egui::Id::unique(("op-chip", chip.id)),
                     Sense::CLICK,
                 );
                 body.clone().on_hover_cursor(CursorIcon::PointingHand);
@@ -117,11 +127,12 @@ impl ApertureApp {
                     vec2(24.0, 24.0),
                 );
                 if self
-                    .icon_button(
+                    .icon_button_keyed(
                         ui,
+                        eframe::egui::Id::unique(("cancel-transfer", chip.id)),
                         cancel,
                         "close",
-                        "Cancel copy",
+                        "Cancel transfer",
                         12.0,
                         p.text,
                         false,
@@ -135,8 +146,7 @@ impl ApertureApp {
             top += chip_h + 6.0;
         }
         if let Some(job) = cancel_job {
-            job.cancelled
-                .store(true, std::sync::atomic::Ordering::Relaxed);
+            job.cancel();
         }
         if let Some(dest) = navigate_dest {
             self.navigate(dest);

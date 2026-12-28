@@ -29,9 +29,35 @@ impl ApertureApp {
         active: bool,
         enabled: bool,
     ) -> Response {
+        self.icon_button_keyed(
+            ui,
+            Id::unique(("icon-btn", label)),
+            rect,
+            icon,
+            label,
+            icon_px,
+            tint,
+            active,
+            enabled,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn icon_button_keyed(
+        &mut self,
+        ui: &Ui,
+        id: Id,
+        rect: Rect,
+        icon: &str,
+        label: &str,
+        icon_px: f32,
+        tint: Color32,
+        active: bool,
+        enabled: bool,
+    ) -> Response {
         let painter = ui.painter();
         let (hover_f, unsettled) = self.hovers.step(
-            &format!("icon-btn:{label}"),
+            &format!("icon-btn:{id:?}"),
             enabled
                 && ui
                     .ctx()
@@ -68,7 +94,7 @@ impl ApertureApp {
         };
         self.icons
             .paint(painter, ui.ctx(), icon, rect.center(), icon_px, icon_tint);
-        let response = ui.interact(rect, Id::unique(("icon-btn", label)), Sense::CLICK);
+        let response = ui.interact(rect, id, Sense::CLICK);
         if enabled {
             response.clone().on_hover_cursor(CursorIcon::PointingHand);
         }
