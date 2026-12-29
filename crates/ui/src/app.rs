@@ -96,6 +96,7 @@ pub struct ApertureApp {
     pub generation: u64,
     scan_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     refresh_pending: bool,
+    counts: crate::worker::CountMonitor,
     settings_tx: std::sync::mpsc::Sender<Settings>,
     /// Live folder watcher, installed from a worker into this
     /// slot (creation can block on a sleeping drive; see

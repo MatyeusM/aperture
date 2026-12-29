@@ -18,6 +18,8 @@ use aperture_core::archive::ArchiveInfo;
 use aperture_core::listing::DirectoryListing;
 use aperture_core::{Device, ListingEntry};
 
+mod counts;
+pub(crate) use counts::{CountMonitor, watch_counts};
 mod media;
 mod scan;
 mod sidebar;
@@ -30,8 +32,7 @@ pub use media::{
 };
 pub use scan::spawn_scan;
 pub use tasks::{
-    spawn_archive_open, spawn_folder_watcher, spawn_op, spawn_open_watcher, spawn_recount,
-    spawn_transfer,
+    spawn_archive_open, spawn_folder_watcher, spawn_op, spawn_open_watcher, spawn_transfer,
 };
 
 #[derive(Debug)]
@@ -90,6 +91,7 @@ pub enum TaskEvent {
     PlaceVisibility(String, bool),
     TrashEmpty(bool),
     WatchChanged(u64),
+    FileWrites(u64, Vec<aperture_core::FileEntry>),
     SettingsError(String),
     ImageLoaded {
         path: PathBuf,

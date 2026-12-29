@@ -1,58 +1,10 @@
-//! Folder recounts, launch tracking, filesystem watchers and operations.
+//! Launch tracking, filesystem watchers and operations.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc::Sender};
 
 use super::{Outcome, TaskEvent, WatcherSlot};
-
-/// Bounded folder-count pass for a completed listing. Runs entirely
-/// on the worker (`read_dir` only, no per-child stat).
-pub fn spawn_recount(
-    tx: Sender<TaskEvent>,
-    generation: u64,
-    folders: Vec<(usize, PathBuf)>,
-    show_hidden: bool,
-    cancelled: Arc<std::sync::atomic::AtomicBool>,
-) {
-    // A slow mount must not hold back the counts of unrelated siblings.
-    let workers = folders.len().min(4);
-    let work = Arc::new(std::sync::Mutex::new(folders.into_iter()));
-    for _ in 0..workers {
-        let (tx, work, cancelled) = (tx.clone(), work.clone(), cancelled.clone());
-        std::thread::spawn(move || {
-            let mut counts = Vec::new();
-            while !cancelled.load(Ordering::Relaxed) {
-                let next = work.lock().expect("folder count queue").next();
-                let Some((index, path)) = next else {
-                    break;
-                };
-                let count = aperture_core::listing::item_count_bounded(
-                    &path,
-                    show_hidden,
-                    &|| cancelled.load(Ordering::Relaxed),
-                    4096,
-                );
-                if count >= 0 {
-                    counts.push((index, count));
-                    if counts.len() == 32
-                        && tx
-                            .send(TaskEvent::ItemCounts {
-                                generation,
-                                counts: std::mem::take(&mut counts),
-                            })
-                            .is_err()
-                    {
-                        return;
-                    }
-                }
-            }
-            if !counts.is_empty() && !cancelled.load(Ordering::Relaxed) {
-                let _ = tx.send(TaskEvent::ItemCounts { generation, counts });
-            }
-        });
-    }
-}
 
 /// Create the folder watcher for `path` and install it into the
 /// shared slot, but only if `generation` is still the current
@@ -70,8 +22,24 @@ pub fn spawn_folder_watcher(
     path: PathBuf,
 ) {
     std::thread::spawn(move || {
-        let watcher = aperture_core::watch::FolderWatcher::start(&path, move |_batch| {
-            let _ = tx.send(TaskEvent::WatchChanged(generation));
+        let parent = path.clone();
+        let watcher = aperture_core::watch::FolderWatcher::start(&path, move |batch| {
+            // The watcher already runs off-thread. Bound work for bursts
+            // and resync if any name disappeared during the debounce.
+            let event = if !batch.overflow
+                && !batch.membership_changed
+                && batch.names.len() <= 16
+                && let Some(files) = batch
+                    .names
+                    .iter()
+                    .map(|name| aperture_core::FileEntry::from_child(&parent, name))
+                    .collect::<Option<Vec<_>>>()
+            {
+                TaskEvent::FileWrites(generation, files)
+            } else {
+                TaskEvent::WatchChanged(generation)
+            };
+            let _ = tx.send(event);
         })
         .ok();
         if generation_counter.load(Ordering::SeqCst) == generation

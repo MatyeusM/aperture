@@ -146,12 +146,19 @@ fn drain_events(
             if mask & libc::IN_Q_OVERFLOW != 0 {
                 batch.overflow = true;
             } else {
+                batch.membership_changed |= mask
+                    & (libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO)
+                    != 0;
                 let raw_name = &buf[offset + 16..offset + 16 + len];
                 let name_len = raw_name.iter().position(|byte| *byte == 0).unwrap_or(len);
                 if name_len > 0 {
                     let name = std::ffi::OsStr::from_bytes(&raw_name[..name_len]);
-                    if filter(&watch_dir.join(name)) && batch.names.len() < 4096 {
-                        batch.names.push(name.to_os_string());
+                    if filter(&watch_dir.join(name)) {
+                        if batch.names.len() < 4096 {
+                            batch.names.push(name.to_os_string());
+                        } else {
+                            batch.overflow = true;
+                        }
                     }
                 }
             }
@@ -196,8 +203,11 @@ pub(super) fn run_loop(
             if wait_readable(&watcher, slice) {
                 let drained = drain_events(&watcher, &watch_target, &filter);
                 batch.overflow |= drained.overflow;
+                batch.membership_changed |= drained.membership_changed;
                 if batch.names.len() < 4096 {
                     batch.names.extend(drained.names);
+                } else if !drained.names.is_empty() {
+                    batch.overflow = true;
                 }
             }
         }

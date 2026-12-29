@@ -81,6 +81,7 @@ pub struct Listing {
     pub entries: Vec<ListingEntry>,
     pub names: Vec<u8>,
     pub hidden_count: usize,
+    pub counts_include_hidden: bool,
     pub skipped: usize,
     pub total_size: u64,
     pub loading: bool,

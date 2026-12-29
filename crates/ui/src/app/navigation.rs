@@ -58,6 +58,7 @@ impl ApertureApp {
             self.restart_watcher(&path);
         }
         self.scan_cancel.store(true, Ordering::Relaxed);
+        self.counts = Default::default();
         self.scan_cancel = Default::default();
         self.generation += 1;
         let generation = self.generation;
@@ -184,4 +185,45 @@ fn compute_visible(listing: &Listing, filter: &str) -> Vec<usize> {
         .filter(|(_, entry)| entry.name(&listing.names).to_lowercase().contains(&needle))
         .map(|(index, _)| index)
         .collect()
+}
+
+impl ApertureApp {
+    pub(super) fn apply_file_writes(&mut self, files: Vec<aperture_core::FileEntry>) {
+        use aperture_core::listing::{FileUpdate, update_file};
+        if self.refresh_pending
+            || !self.is_browser_active()
+            || self.listing.loading
+            || !self.listing.loaded
+            || self.listing.error.is_some()
+        {
+            self.refresh_pending = true;
+            return;
+        }
+        let cursor = self.cursor_paths();
+        let mut reordered = false;
+        for file in files {
+            if file.hidden && !self.settings.show_hidden {
+                continue;
+            }
+            let listing = &mut self.listing;
+            match update_file(
+                &mut listing.entries,
+                &mut listing.names,
+                &mut listing.total_size,
+                &file,
+                self.settings.sort_key,
+                self.settings.sort_ascending,
+            ) {
+                FileUpdate::InPlace => {}
+                FileUpdate::Reordered => reordered = true,
+                FileUpdate::Rescan => {
+                    self.refresh_pending = true;
+                    break;
+                }
+            }
+        }
+        if reordered {
+            self.rebuild_visible(cursor);
+        }
+    }
 }

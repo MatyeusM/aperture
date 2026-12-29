@@ -21,6 +21,8 @@ A working daily-driver build for Hyprland/Wayland:
 - list view and icons view, natural sorting, filtering, hidden files
 - streaming, non-blocking navigation (scans run on worker threads and
   stream in batches; a slow drive shows a loading state, never a freeze)
+- Growing downloads update in place. Visible subfolders are checked once
+  a second and keep their current item counts while a recount runs.
 - places and mounted-devices sidebar with usage-ordered XDG folders
   (tiling WMs hide `Desktop`). Empty places reappear when populated
   (checked every five seconds). The folder viewer checks for mounted

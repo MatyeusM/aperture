@@ -60,6 +60,8 @@ fn paths_match(left: &Path, right: &Path) -> bool {
 pub struct WatchBatch {
     pub names: Vec<OsString>,
     pub overflow: bool,
+    /// A name may have appeared, disappeared or been replaced.
+    pub membership_changed: bool,
 }
 
 #[cfg(unix)]

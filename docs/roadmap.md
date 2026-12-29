@@ -29,6 +29,7 @@
 - [ ] drag and drop: internal move/copy, external drops, drag out
 - [x] current-directory watcher with debounced refresh and deferred updates
       during scans and while viewing other tabs
+- [x] update growing files in place and refresh visible subfolder counts
 - [x] idle Places and Devices refresh without taking over mounting
 - [x] staged transfers, no-replace renames and partial cut recovery
 - [ ] browsable archives with internal navigation and extraction

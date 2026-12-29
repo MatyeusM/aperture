@@ -1,13 +1,12 @@
 //! Worker-event draining: scan batches, task results, opening watch.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+mod listing;
 use std::time::Instant;
 
 use eframe::egui::{self, Context};
 
 use crate::state::TabKind;
-use crate::worker::{self, ScanEvent, TaskEvent};
+use crate::worker::{ScanEvent, TaskEvent};
 
 use super::ApertureApp;
 
@@ -44,63 +43,7 @@ impl ApertureApp {
                     errors,
                 } => {
                     if generation == self.generation {
-                        let cursor = self.cursor_paths();
-                        if self.listing.streaming
-                            && self.reveal.is_none()
-                            && self.settings.last_path.as_ref() != Some(&listing.path)
-                        {
-                            self.settings.last_path = Some(listing.path.clone());
-                            self.persist_settings();
-                        }
-                        self.listing.skipped = errors;
-                        self.listing.path = listing.path;
-                        self.listing.entries = listing.entries;
-                        self.listing.names = listing.names;
-                        self.listing.hidden_count = listing.hidden_count;
-                        self.listing.total_size = listing.total_size;
-                        self.listing.loading = false;
-                        self.listing.streaming = false;
-                        self.listing.loaded = true;
-                        self.listing.error = None;
-                        self.listing.load_started = None;
-                        self.rebuild_visible(cursor);
-                        self.prune_selection();
-                        self.apply_reveal();
-                        if let Some(crate::state::InlineEdit {
-                            kind: crate::state::EditKind::Rename(path),
-                            ..
-                        }) = &self.edit
-                            && !self
-                                .visible
-                                .iter()
-                                .any(|&i| self.listing.path_at(i) == *path)
-                        {
-                            self.edit = None;
-                            self.toast = Some(crate::state::Toast::show(
-                                "Rename cancelled because the item is no longer visible",
-                                true,
-                            ));
-                        }
-                        // Count children off the UI thread.
-                        let folders: Vec<(usize, PathBuf)> = self
-                            .listing
-                            .entries
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, entry)| entry.is_dir())
-                            .map(|(index, _)| (index, self.listing.path_at(index)))
-                            .collect();
-                        if !folders.is_empty() {
-                            worker::spawn_recount(
-                                self.task_tx.clone(),
-                                generation,
-                                folders,
-                                self.settings.show_hidden,
-                                self.scan_cancel.clone(),
-                            );
-                        }
-
-                        self.probe_places();
+                        self.finish_listing(listing, errors);
                     }
                 }
                 ScanEvent::Error {
@@ -141,7 +84,7 @@ impl ApertureApp {
                     if generation == self.generation {
                         for (index, count) in counts {
                             if let Some(entry) = self.listing.entries.get_mut(index) {
-                                entry.set_item_count(Some(count));
+                                entry.set_item_count((count >= 0).then_some(count));
                             }
                         }
                     }
@@ -158,6 +101,15 @@ impl ApertureApp {
                 TaskEvent::TrashEmpty(empty) => self.trash_empty = empty,
                 TaskEvent::SettingsError(message) => {
                     self.toast = Some(crate::state::Toast::show(message, true))
+                }
+                TaskEvent::FileWrites(generation, files) => {
+                    if generation
+                        == self
+                            .watcher_generation
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        self.apply_file_writes(files);
+                    }
                 }
                 TaskEvent::WatchChanged(generation) => {
                     if generation
@@ -284,6 +236,7 @@ impl ApertureApp {
             self.refresh_pending = false;
             self.reload_quiet();
         }
+        self.poll_visible_counts();
         if let Some(toast) = &self.toast
             && Instant::now() >= toast.expires
         {
@@ -298,15 +251,5 @@ impl ApertureApp {
         {
             self.opening = None;
         }
-    }
-
-    fn prune_selection(&mut self) {
-        if self.selection.paths.is_empty() {
-            return;
-        }
-        let existing: HashSet<PathBuf> = (0..self.listing.entries.len())
-            .map(|i| self.listing.path_at(i))
-            .collect();
-        self.selection.paths.retain(|p| existing.contains(p));
     }
 }

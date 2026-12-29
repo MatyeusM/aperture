@@ -130,6 +130,7 @@ impl ApertureApp {
             generation: 0,
             scan_cancel: Default::default(),
             refresh_pending: false,
+            counts: Default::default(),
             watcher: std::sync::Arc::new(std::sync::Mutex::new(None)),
             watcher_generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             path_editing: false,

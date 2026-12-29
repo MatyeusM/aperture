@@ -4,7 +4,9 @@ use crate::entry::{FileEntry, ListingEntry};
 use crate::sort::SortKey;
 
 mod directory;
+mod refresh;
 mod scanner;
+pub use refresh::{FileUpdate, retain_counts, update_file};
 
 pub use directory::{
     DirectoryListing, MAX_RECENT_LISTING_BYTES, RecentListings, estimated_entries_bytes,

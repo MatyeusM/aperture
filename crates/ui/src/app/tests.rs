@@ -211,3 +211,90 @@ fn cancelled_cut_remains_ready_to_retry() {
     assert!(app.ops.is_empty());
     assert!(app.refresh_pending);
 }
+
+fn drain_until(app: &mut ApertureApp, done: impl Fn(&ApertureApp) -> bool) {
+    let ctx = Context::default();
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        app.drain_events(&ctx);
+        if done(app) {
+            return;
+        }
+        assert!(
+            Instant::now() < until,
+            "Timed out waiting for folder update"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn live_download_updates_size_without_restarting_scan_or_clearing_counts() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("folder");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("child"), []).unwrap();
+    let file = root.path().join("download.part");
+    fs::write(&file, []).unwrap();
+    let mut app = model();
+    app.navigate(root.path().to_owned());
+    drain_until(&mut app, |a| {
+        a.listing.loaded
+            && a.watcher.lock().unwrap().is_some()
+            && a.listing.entries[0].item_count() == Some(1)
+    });
+    let generation = app.generation;
+    for size in [10, 20, 40] {
+        fs::write(&file, vec![1; size]).unwrap();
+        drain_until(&mut app, |a| {
+            assert_eq!(a.listing.entries[0].item_count(), Some(1));
+            assert_eq!(a.generation, generation);
+            a.listing.total_size == size as u64
+        });
+    }
+    fs::rename(file, root.path().join("done")).unwrap();
+    drain_until(&mut app, |a| {
+        assert_eq!(a.listing.entries[0].item_count(), Some(1));
+        a.listing.name_at(1) == "done"
+    });
+}
+
+#[test]
+fn visible_child_count_changes_from_parent_without_scan() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("downloads");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join(".hidden"), []).unwrap();
+    let mut app = model();
+    app.view_params = Some(ViewParams {
+        rect: Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 480.0)),
+        grid_cols: 4,
+        list_row_h: 32.0,
+        grid_row_h: 130.0,
+    });
+    app.navigate(root.path().to_owned());
+    drain_until(&mut app, |a| {
+        a.listing.loaded && a.listing.entries[0].item_count() == Some(0)
+    });
+    let generation = app.generation;
+    let file = dir.join("item");
+    for expected in [1, 0] {
+        if expected == 1 {
+            fs::write(&file, []).unwrap();
+        } else {
+            fs::remove_file(&file).unwrap();
+        }
+        drain_until(&mut app, |a| {
+            assert_eq!(a.generation, generation);
+            let count = a.listing.entries[0]
+                .item_count()
+                .expect("count must stay visible");
+            count == expected
+        });
+        app.settings.view_mode = ViewMode::Icons;
+    }
+    app.toggle_hidden();
+    drain_until(&mut app, |a| {
+        !a.listing.loading && a.listing.entries[0].item_count() == Some(1)
+    });
+}
