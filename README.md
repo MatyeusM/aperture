@@ -30,11 +30,17 @@ A working daily-driver build for Hyprland/Wayland:
   or your preferred tool.
 - copy/cut/paste, rename, new folder/file, trash/restore, properties,
   open-in-terminal, context menus, keyboard shortcuts throughout
+- Cross-filesystem moves show byte progress after measuring the files to copy.
+  Same-filesystem renames skip the directory walk.
+- Executable `.sh` files and AppImages launch directly. Scripts without
+  execute permission open in the associated application.
 - drag and drop inside the app, and natively to/from other apps
   (Wayland data drag via a vendored, patched winit — see `patches/README.md`)
 - browsable archives and safe extraction for ZIP, TAR and its compressed
   variants (gz/xz/bz2/zst), and 7z, all natively; RAR via `7z`/`unrar`
   when installed
+- ZIP “Extract here” keeps a single top-level folder under its own name.
+  Multiple roots share a folder named after the ZIP.
 - single-image viewer with zoom, pan, next/previous; hover previews
   (2 s dwell) for images and videos — videos play via an `ffmpeg`
   frame stream when `ffmpeg` is installed

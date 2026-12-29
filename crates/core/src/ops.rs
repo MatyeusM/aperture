@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn launches_an_executable_script_directly() {
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("run-me");
+        let script = dir.path().join("run-me.sh");
         fs::write(&script, b"#!/bin/sh\nexit 0\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();

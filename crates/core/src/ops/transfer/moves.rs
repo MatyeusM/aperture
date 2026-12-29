@@ -3,6 +3,7 @@
 use super::{FsError, Job, rename, unique_path};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 #[derive(Default)]
 pub(super) struct Moves(Vec<Pending>);
@@ -17,13 +18,50 @@ enum Action {
     Copied(rename::Staged),
 }
 
+/// Only walk trees expected to need staging. A rename within a filesystem
+/// must stay cheap even for a very large directory.
+pub(super) fn estimate(sources: &[PathBuf], destination: &Path, job: &Job) -> Vec<Option<i64>> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(unix)]
+    let device = fs::metadata(destination).ok().map(|m| m.dev());
+    let mut sizes = Vec::with_capacity(sources.len());
+    for source in sources {
+        if job.is_cancelled() {
+            break;
+        }
+        #[cfg(not(unix))]
+        let cross = false;
+        #[cfg(unix)]
+        let cross = fs::symlink_metadata(source).is_ok_and(|m| Some(m.dev()) != device);
+        sizes.push(cross.then(|| super::measure(std::slice::from_ref(source), job).1 as i64));
+    }
+    job.total_bytes
+        .store(sizes.iter().flatten().sum(), Ordering::Relaxed);
+    sizes
+}
+
 impl Moves {
-    pub(super) fn prepare(&mut self, source: &Path, base: &Path, job: &Job) -> Result<(), FsError> {
+    pub(super) fn prepare(
+        &mut self,
+        source: &Path,
+        base: &Path,
+        job: &Job,
+        estimate: Option<i64>,
+    ) -> Result<(), FsError> {
         let target = unique_path(base)?;
         let before = fs::symlink_metadata(source).map_err(|e| FsError::io(source, e))?;
         let action = if rename::try_move(source, &target)? {
+            if let Some(size) = estimate {
+                job.total_bytes.fetch_sub(size, Ordering::Relaxed);
+            }
             Action::Renamed(before)
         } else {
+            // Bind mounts can return EXDEV even with matching device IDs.
+            if estimate.is_none() {
+                let bytes = super::measure(&[source.to_owned()], job).1;
+                job.total_bytes.fetch_add(bytes as i64, Ordering::Relaxed);
+            }
             Action::Copied(rename::stage(source, &target, job, true)?)
         };
         self.0.push(Pending {
@@ -131,9 +169,11 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("inner"), "child").unwrap();
         fs::write(dst.path().join("a"), "other").unwrap();
-        moves.prepare(&a, &dst.path().join("a"), &job).unwrap();
         moves
-            .prepare(&folder, &dst.path().join("dir"), &job)
+            .prepare(&a, &dst.path().join("a"), &job, None)
+            .unwrap();
+        moves
+            .prepare(&folder, &dst.path().join("dir"), &job, None)
             .unwrap();
         let target = dst.path().join("b");
         let staged = rename::stage(&b, &target, &job, true).unwrap();
@@ -165,7 +205,9 @@ mod tests {
         for name in ["a", "b"] {
             let path = src.path().join(name);
             fs::write(&path, "original").unwrap();
-            moves.prepare(&path, &dst.path().join(name), &job).unwrap();
+            moves
+                .prepare(&path, &dst.path().join(name), &job, None)
+                .unwrap();
         }
         let conflict = src.path().join("b");
         fs::write(&conflict, "new").unwrap();
@@ -212,7 +254,7 @@ mod tests {
         for (index, path) in sources.iter().enumerate() {
             fs::write(path, [index as u8; 4096]).unwrap();
             moves
-                .prepare(path, &dest.join(path.file_name().unwrap()), &job)
+                .prepare(path, &dest.join(path.file_name().unwrap()), &job, None)
                 .unwrap();
         }
         assert!(!sources[0].exists());
@@ -228,12 +270,57 @@ mod tests {
         for (index, path) in sources.iter().enumerate() {
             assert_eq!(fs::read(path).unwrap(), [index as u8; 4096]);
         }
-        let targets = crate::ops::transfer(&sources, &dest, true).unwrap();
+        let retry = Job::default();
+        let targets = crate::ops::transfer_with(&sources, &dest, true, &retry).unwrap();
+        assert_eq!(retry.total_bytes.load(Ordering::Relaxed), 8192);
+        assert_eq!(retry.progress(), 1.0);
         assert_eq!(targets.len(), 3);
         for (index, path) in targets.iter().enumerate() {
             assert!(!sources[index].exists());
             assert_eq!(fs::read(path).unwrap(), [index as u8; 4096]);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires 1.4 GB free on /dev/shm, on a different filesystem from temp"]
+    fn real_cross_device_folder_progress() {
+        let local = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir_in("/dev/shm").unwrap();
+        let folder = local.path().join("folder");
+        fs::create_dir_all(folder.join("inner")).unwrap();
+        let size = 1_400_000_000;
+        fs::File::create(folder.join("inner/data"))
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        let sources = [folder];
+        let job = Job::default();
+        assert_eq!(estimate(&sources, local.path(), &job), [None]);
+        std::thread::scope(|scope| {
+            let worker =
+                scope.spawn(|| crate::ops::transfer_with(&sources, other.path(), true, &job));
+            let mut observed = false;
+            while !worker.is_finished() {
+                let fraction = job.progress();
+                if fraction > 0.0 && fraction < 1.0 {
+                    assert_eq!(job.total_bytes.load(Ordering::Relaxed), size as i64);
+                    observed = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            worker.join().unwrap().unwrap();
+            assert!(observed);
+        });
+        assert_eq!(job.progress(), 1.0);
+        assert!(!sources[0].exists());
+        assert_eq!(
+            fs::metadata(other.path().join("folder/inner/data"))
+                .unwrap()
+                .len(),
+            size
+        );
     }
 
     #[test]
@@ -245,7 +332,7 @@ mod tests {
         let source = src.path().join("file");
         let target = dst.path().join("file");
         fs::write(&source, "original").unwrap();
-        moves.prepare(&source, &target, &job).unwrap();
+        moves.prepare(&source, &target, &job, None).unwrap();
         let relocated = dst.path().join("relocated");
         fs::rename(&target, &relocated).unwrap();
         fs::write(&target, "replacement").unwrap();

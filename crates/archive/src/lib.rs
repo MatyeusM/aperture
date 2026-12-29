@@ -24,7 +24,7 @@ pub use cache::{cached_entry_sources, extract_temporary};
 pub use detect::{detect, is_archive, list};
 pub use error::ArchiveError;
 pub use extract::{
-    create_archive, default_extract_dir, extract, extraction_destination,
+    create_archive, default_extract_dir, extract, extract_here, extraction_destination,
     extraction_destination_from_entries,
 };
 pub use info::{ArchiveInfo, ArchiveListing};

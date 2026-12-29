@@ -29,16 +29,6 @@ pub(super) fn single_top_level_name(entries: &[ArchiveEntry]) -> Option<String> 
     root
 }
 
-/// Where a user-initiated extraction should write.
-///
-/// An archive with a single top-level file or folder extracts directly
-/// beside the archive — wrapping it in a folder named after the archive
-/// would only duplicate the root (`my_stuff/my_stuff/…`). Archives with
-/// several top-level entries keep the protective wrapper folder. The
-/// wrapper is also kept when the archive's top-level name already
-/// exists beside it, so extraction can never overwrite or merge into
-/// unrelated sibling files. Listing failures (e.g. an encrypted archive
-/// with no password yet) fall back to the wrapper.
 /// A non-colliding destination folder for extracting `archive`.
 pub fn default_extract_dir(archive: &Path) -> PathBuf {
     let parent = archive.parent().unwrap_or_else(|| Path::new("."));
@@ -65,7 +55,7 @@ pub fn default_extract_dir(archive: &Path) -> PathBuf {
 /// First free variant of `base` (`name`, `name (2)`, …), falling back to
 /// a pid-suffixed name. Local copy of core's collision uniquifier so
 /// this crate stays dependency-free of the filesystem-ops layer.
-fn unique_extract_path(base: &Path) -> PathBuf {
+pub(super) fn unique_extract_path(base: &Path) -> PathBuf {
     if fs::symlink_metadata(base).is_err() {
         return base.to_path_buf();
     }
@@ -87,6 +77,16 @@ fn unique_extract_path(base: &Path) -> PathBuf {
     parent.join(format!("{stem} (extracted {}){suffix}", std::process::id()))
 }
 
+/// Where a user-initiated extraction should write.
+///
+/// An archive with a single top-level file or folder extracts directly
+/// beside the archive — wrapping it in a folder named after the archive
+/// would only duplicate the root (`my_stuff/my_stuff/…`). Archives with
+/// several top-level entries keep the protective wrapper folder. The
+/// wrapper is also kept when the archive's top-level name already
+/// exists beside it, so extraction can never overwrite or merge into
+/// unrelated sibling files. Listing failures (e.g. an encrypted archive
+/// with no password yet) fall back to the wrapper.
 pub fn extraction_destination(archive: &Path, password: Option<&str>) -> PathBuf {
     match list(archive, password) {
         Ok(info) => extraction_destination_from_entries(archive, &info.entries),
@@ -116,6 +116,15 @@ pub fn create_archive(sources: &[PathBuf], destination: &Path) -> Result<(), Arc
     zip::create_archive(sources, destination)
 }
 
+/// Both Extract Here actions keep a single output folder. ZIPs can use
+/// their own common folder as the extraction boundary.
+pub fn extract_here(path: &Path) -> Result<ExtractReport, ArchiveError> {
+    if detect_for_open(path) == Some(ArchiveFormat::Zip) {
+        return zip::extract_impl(path, None, None);
+    }
+    extract(path, &default_extract_dir(path), None)
+}
+
 pub fn extract(
     path: &Path,
     destination: &Path,
@@ -143,5 +152,45 @@ pub fn extract(
         ArchiveFormat::SevenZ => sevenz::extract(path, destination, password),
         ArchiveFormat::Rar => external::extract(path, destination, password),
         _ => Err(unsupported(path)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    #[test]
+    fn extract_here_keeps_one_folder_and_never_merges() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, entries, expected) in [
+            ("alpha", vec!["alpha/", "alpha/content"], "alpha/content"),
+            ("other", vec!["alpha/content"], "alpha (2)/content"),
+            ("different", vec!["beta/content"], "beta/content"),
+            ("multi", vec!["a/content", "b/content"], "multi/a/content"),
+            ("single", vec!["content"], "single/content"),
+        ] {
+            let path = dir.path().join(format!("{name}.zip"));
+            let mut writer = ::zip::ZipWriter::new(fs::File::create(&path).unwrap());
+            let opts = ::zip::write::SimpleFileOptions::default();
+            for entry in entries {
+                if entry.ends_with('/') {
+                    writer.add_directory(entry, opts).unwrap();
+                } else {
+                    writer.start_file(entry, opts).unwrap();
+                    writer.write_all(name.as_bytes()).unwrap();
+                }
+            }
+            writer.finish().unwrap();
+            extract_here(&path).unwrap();
+            assert_eq!(
+                fs::read(dir.path().join(expected)).unwrap(),
+                name.as_bytes()
+            );
+        }
+        assert_eq!(
+            fs::read(dir.path().join("alpha/content")).unwrap(),
+            b"alpha"
+        );
+        assert!(!dir.path().join("alpha/alpha").exists());
     }
 }

@@ -148,8 +148,7 @@ impl ApertureApp {
             }
             MenuAction::ExtractHere(path) => {
                 self.spawn_op("Extracting…", true, move || {
-                    let dest = aperture_core::archive::default_extract_dir(&path);
-                    aperture_core::archive::extract(&path, &dest, None)
+                    aperture_core::archive::extract_here(&path)
                         .map(|report| report.summary())
                         .map_err(|e| e.to_string())
                 });

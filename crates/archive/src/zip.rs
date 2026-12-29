@@ -1,3 +1,4 @@
+mod preflight;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -136,52 +137,38 @@ pub fn extract(
     destination: &Path,
     password: Option<&str>,
 ) -> Result<ExtractReport, ArchiveError> {
+    extract_impl(path, Some(destination), password)
+}
+
+pub(super) fn extract_impl(
+    path: &Path,
+    destination: Option<&Path>,
+    password: Option<&str>,
+) -> Result<ExtractReport, ArchiveError> {
     let file = File::open(path).map_err(|error| ArchiveError::io(path, error))?;
     let mut archive = zip::ZipArchive::new(file)?;
-    fs::create_dir_all(destination).map_err(|error| ArchiveError::io(destination, error))?;
-    let root =
-        fs::canonicalize(destination).map_err(|error| ArchiveError::io(destination, error))?;
-    let mut report = ExtractReport::new(destination);
     let mut symlinks: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
 
-    // Pre-pass over declared metadata: reject too-many/too-large archives,
-    // encrypted-without-password, non-UTF-8 and unsafe names *before*
-    // writing anything, so a bad archive never leaves a partial tree
-    // behind for these failures.
-    if archive.len() > MAX_ENTRIES {
-        return Err(ArchiveError::Corrupt(format!(
-            "archive has more than {MAX_ENTRIES} entries"
-        )));
+    let prefix = preflight::check(&mut archive, password)?.filter(|_| destination.is_none());
+    let output;
+    let destination = if let Some(dest) = destination {
+        fs::create_dir_all(dest).map_err(|error| ArchiveError::io(dest, error))?;
+        dest
+    } else {
+        output = match &prefix {
+            Some(name) => super::extract::unique_extract_path(&path.with_file_name(name)),
+            None => crate::default_extract_dir(path),
+        };
+        fs::create_dir(&output).map_err(|error| ArchiveError::io(&output, error))?;
+        &output
+    };
+    let root =
+        fs::canonicalize(destination).map_err(|error| ArchiveError::io(destination, error))?;
+    let mut report = ExtractReport::new(destination);
+    if prefix.is_some() {
+        report.folders += 1;
     }
-    {
-        let mut declared_total: u64 = 0;
-        for index in 0..archive.len() {
-            let raw_file = archive.by_index_raw(index)?;
-            if raw_file.encrypted() && password.is_none_or(|password| password.is_empty()) {
-                return Err(ArchiveError::PasswordRequired);
-            }
-            declared_total = declared_total.saturating_add(raw_file.size());
-            if declared_total > MAX_TOTAL_BYTES {
-                return Err(ArchiveError::Corrupt(format!(
-                    "archive expands to more than {MAX_TOTAL_BYTES} bytes"
-                )));
-            }
-            let raw = match raw_file.name() {
-                Ok(name) => name.into_owned(),
-                Err(_) => {
-                    return Err(ArchiveError::UnsafePath(
-                        String::from_utf8_lossy(raw_file.name_raw()).into_owned(),
-                    ));
-                }
-            };
-            if raw_file.enclosed_name().is_none() {
-                return Err(ArchiveError::UnsafePath(raw));
-            }
-            safe_relative_path(&raw)?;
-        }
-    }
-
     for index in 0..archive.len() {
         let encrypted = archive.by_index_raw(index)?.encrypted();
         let mut file = if encrypted {
@@ -210,6 +197,14 @@ pub fn extract(
             return Err(ArchiveError::UnsafePath(raw));
         }
         let relative = safe_relative_path(&raw)?;
+        // Strip only after validation so symlink checks use the final boundary.
+        let relative = match &prefix {
+            Some(name) if !relative.as_os_str().is_empty() => relative
+                .strip_prefix(name)
+                .map_err(|_| ArchiveError::UnsafePath(raw.clone()))?
+                .to_owned(),
+            _ => relative,
+        };
         if relative.as_os_str().is_empty() {
             continue;
         }
@@ -478,6 +473,21 @@ mod tests {
             Path::new("target.txt")
         );
         assert!(fs::symlink_metadata(destination.join("bad-link")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_here_confines_links_to_the_single_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("alpha.zip");
+        let mut writer = ZipWriter::new(File::create(&path).unwrap());
+        writer
+            .add_symlink("beta/escape", "../sibling", SimpleFileOptions::default())
+            .unwrap();
+        writer.finish().unwrap();
+        let report = crate::extract_here(&path).unwrap();
+        assert_eq!(report.skipped.len(), 1);
+        assert!(fs::symlink_metadata(dir.path().join("beta/escape")).is_err());
     }
 
     #[cfg(unix)]

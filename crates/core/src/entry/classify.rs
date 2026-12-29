@@ -97,6 +97,13 @@ pub(super) fn kind_for_extension(
     if extension_is(extension, &["doc", "docx", "odt", "rtf", "pages", "epub"]) {
         return FileKind::Document;
     }
+    #[cfg(unix)]
+    if extension.eq_ignore_ascii_case("sh") && metadata.is_file() {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 != 0 {
+            return FileKind::Executable;
+        }
+    }
     if extension_is(
         extension,
         &[

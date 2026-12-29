@@ -368,6 +368,25 @@ mod tests {
         assert_eq!(entry.icon(), "application");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn shell_scripts_and_appimages_respect_execute_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["run.sh", "run.SH", "Tool.AppImage"] {
+            let path = dir.path().join(name);
+            fs::write(&path, b"#!/bin/sh\n").unwrap();
+            for mode in [0o755, 0o644] {
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+                let kind = kind_for(&path, false, &fs::metadata(&path).unwrap());
+                assert_eq!(kind == FileKind::Executable, mode == 0o755, "{name}");
+                if name == "run.sh" && mode == 0o644 {
+                    assert_eq!(kind, FileKind::Code);
+                }
+            }
+        }
+    }
+
     #[test]
     fn windows_programs_are_executables_without_x_bit() {
         let dir = tempfile::tempdir().unwrap();

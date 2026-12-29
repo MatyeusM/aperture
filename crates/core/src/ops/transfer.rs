@@ -53,7 +53,7 @@ impl Job {
             .is_ok()
     }
 
-    /// -1 means indeterminate (measuring, or a single item).
+    /// -1 means measuring or a single item with no known byte total.
     pub fn progress(&self) -> f64 {
         let bytes = self.total_bytes.load(Ordering::Relaxed);
         if bytes > 0 {
@@ -201,9 +201,16 @@ pub fn transfer_reporting(
         .compare_exchange(COMMITTING, ACTIVE, Ordering::AcqRel, Ordering::Acquire);
     job.done.store(0, Ordering::Relaxed);
     job.bytes.store(0, Ordering::Relaxed);
+    job.total.store(0, Ordering::Relaxed);
+    job.total_bytes.store(0, Ordering::Relaxed);
+    let estimates = if move_items {
+        moves::estimate(sources, destination, job)
+    } else {
+        job.total_bytes.store(totals.1 as i64, Ordering::Relaxed);
+        Vec::new()
+    };
     job.total
         .store(totals.0.min(i32::MAX as u64) as i32, Ordering::Relaxed);
-    job.total_bytes.store(totals.1 as i64, Ordering::Relaxed);
 
     job.skipped.store(0, Ordering::Relaxed);
     let mut moves = Moves::default();
@@ -212,11 +219,14 @@ pub fn transfer_reporting(
     }
     let result = (|| -> Result<(), FsError> {
         let dest = resolved(destination);
-        for source in sources {
+        for (source, estimate) in sources.iter().zip(estimates) {
             let Some(name) = eligible(source, &dest, true, job)? else {
+                if let Some(size) = estimate {
+                    job.total_bytes.fetch_sub(size, Ordering::Relaxed);
+                }
                 continue;
             };
-            moves.prepare(source, &destination.join(name), job)?;
+            moves.prepare(source, &destination.join(name), job, estimate)?;
             job.done.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())

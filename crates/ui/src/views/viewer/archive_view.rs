@@ -145,8 +145,7 @@ impl ApertureApp {
             {
                 let path = archive_path.to_path_buf();
                 self.spawn_op("Extracting…", false, move || {
-                    let dest = aperture_core::archive::default_extract_dir(&path);
-                    aperture_core::archive::extract(&path, &dest, None)
+                    aperture_core::archive::extract_here(&path)
                         .map(|report| report.summary())
                         .map_err(|e| e.to_string())
                 });
