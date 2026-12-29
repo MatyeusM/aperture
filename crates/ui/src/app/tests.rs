@@ -298,3 +298,27 @@ fn visible_child_count_changes_from_parent_without_scan() {
         !a.listing.loading && a.listing.entries[0].item_count() == Some(1)
     });
 }
+
+#[test]
+fn same_folder_move_is_silent_and_keeps_cut_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = model();
+    let ctx = Context::default();
+    let file = dir.path().join("notes");
+    fs::write(&file, "hello").unwrap();
+    app.listing.path = dir.path().to_owned();
+    app.set_clipboard(vec![file.clone()], true, &ctx);
+    app.toast = None;
+    app.paste();
+    finish(&mut app, &ctx);
+    assert!(app.toast.is_none());
+    assert!(app.clipboard_cut);
+    assert_eq!(app.clipboard, [file]);
+    let dest = dir.path().join("other");
+    fs::create_dir(&dest).unwrap();
+    app.listing.path = dest.clone();
+    app.paste();
+    finish(&mut app, &ctx);
+    assert!(app.toast.is_some());
+    assert_eq!(fs::read(dest.join("notes")).unwrap(), b"hello");
+}

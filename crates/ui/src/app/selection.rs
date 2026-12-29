@@ -203,6 +203,13 @@ impl ApertureApp {
         cut: bool,
         version: Option<u64>,
     ) {
+        if cut
+            && sources
+                .iter()
+                .all(|path| path.parent() == Some(dest.as_path()))
+        {
+            return;
+        }
         let job = std::sync::Arc::new(aperture_core::ops::Job::default());
         let id = self.register_op(
             if cut { "Moving…" } else { "Copying…" },
