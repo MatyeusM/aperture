@@ -126,7 +126,7 @@ fn taken(path: &Path) -> bool {
 
 /// Split a filename into stem and suffix, keeping compound suffixes like
 /// `.tar.gz` intact when inserting a collision number.
-fn name_parts(name: &str) -> (&str, &str) {
+pub fn name_parts(name: &str) -> (&str, &str) {
     let lower = name.to_ascii_lowercase();
     for suffix in [
         ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2", ".tzst", ".zip",

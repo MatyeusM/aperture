@@ -213,6 +213,15 @@ impl ApertureApp {
         let marquee_resp =
             child_ui.interact(rect, Id::unique("grid-marquee"), Sense::click_and_drag());
         let pointer = ui.ctx().input(|i| i.pointer.latest_pos());
+        if marquee_resp.secondary_clicked()
+            && let Some(pos) = marquee_resp.interact_pointer_pos()
+            && rect.contains(pos)
+            && self
+                .cell_at(pos, rect, offset, cols, cell_w, row_h)
+                .is_none()
+        {
+            self.popup = Some(self.empty_menu(pos));
+        }
         if marquee_resp.drag_started_by(eframe::egui::PointerButton::Primary)
             && let Some(pos) = pointer
             && rect.contains(pos)

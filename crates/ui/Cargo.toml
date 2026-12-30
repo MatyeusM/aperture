@@ -9,6 +9,7 @@ description = "egui frontend for Aperture"
 
 [dependencies]
 aperture-core.workspace = true
+unicode-segmentation = "1"
 # Glow renderer only: `default-features = false` keeps wgpu (and its
 # backend zoo) out of the binary entirely, per the spike brief.
 # No `default_fonts` either: egui's bundled fonts must never be used

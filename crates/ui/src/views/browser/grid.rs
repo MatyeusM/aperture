@@ -153,7 +153,9 @@ impl ApertureApp {
                 );
                 let name_top = thumb_top + visual + 12.0;
                 let name_w = (cell.width() - 16.0).max(0.0);
-                let lines = shapes::wrap_two_lines(painter, &name, &name_font, name_w);
+                let lines = super::filename::lines(&name, name_w, !entry.is_dir(), |s| {
+                    shapes::text_width(painter, s, &name_font)
+                });
                 if editing_this {
                     self.paint_inline_edit(
                         ui,
@@ -170,7 +172,7 @@ impl ApertureApp {
                             p.text,
                         );
                     }
-                    if lines.len() >= 2 && shapes::text_width(painter, &name, &name_font) > name_w {
+                    if lines.len() >= 2 {
                         // Full name via tooltip (QML uses a hover bubble).
                         let resp_probe = child_ui.interact(
                             Rect::from_min_size(

@@ -134,6 +134,7 @@ dependencies = [
  "image",
  "resvg",
  "tempfile",
+ "unicode-segmentation",
  "winit",
 ]
 

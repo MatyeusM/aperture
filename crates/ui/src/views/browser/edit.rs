@@ -1,6 +1,6 @@
 //! Inline rename/new-item text editing in the list/grid.
 
-use eframe::egui::{Frame, Id, Key, Rect, TextEdit, pos2};
+use eframe::egui::{Frame, Id, Key, Margin, Rect, TextEdit, pos2};
 
 use crate::app::ApertureApp;
 use crate::shapes;
@@ -30,12 +30,13 @@ impl ApertureApp {
             shapes::fill_rect(painter, rect, p.surface);
             shapes::stroke_chamfer(painter, rect, shapes::Cuts::NONE, 1.0, p.border);
         }
+        let padding = if is_new { 6 } else { 0 };
         let text_edit = TextEdit::singleline(&mut edit.text)
             .id(text_id)
             .desired_width(rect.width())
             .font(edit_font)
             .text_color(p.text)
-            .frame(Frame::NONE);
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(padding, 0)));
         let resp = child_ui.add(text_edit);
         if resp.gained_focus() {
             // Rename selects the stem; new-file/folder start empty.

@@ -10,6 +10,7 @@ use crate::shapes;
 
 mod drag;
 mod edit;
+mod filename;
 mod grid;
 mod list;
 mod opchips;
