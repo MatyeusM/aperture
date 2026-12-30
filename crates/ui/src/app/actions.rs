@@ -50,7 +50,7 @@ impl ApertureApp {
         if paths.is_empty() {
             return;
         }
-        self.selection.paths.clear();
+        self.focus_after_trash();
         self.spawn_op("Moving to trash…", true, move || {
             aperture_core::ops::trash(&paths)
                 .map(|_| "Moved to trash".to_string())

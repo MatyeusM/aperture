@@ -94,6 +94,23 @@ impl ApertureApp {
         }
     }
 
+    /// Pick a surviving path before a watcher or the trash worker refreshes
+    /// the listing. Keep focus separate from selection so a repeated Delete
+    /// cannot remove the neighbour.
+    pub(super) fn focus_after_trash(&mut self) {
+        let next = self.selection.caret.and_then(|caret| {
+            (caret..self.visible.len())
+                .chain((0..caret).rev())
+                .find(|&vi| {
+                    self.path_at_visible(vi)
+                        .is_some_and(|path| !self.selection.paths.contains(&path))
+                })
+        });
+        self.selection.paths.clear();
+        self.selection.caret = next;
+        self.selection.anchor = next;
+    }
+
     pub fn clear_selection(&mut self) {
         self.selection.paths.clear();
         self.selection.caret = None;

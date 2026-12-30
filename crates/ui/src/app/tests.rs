@@ -322,3 +322,60 @@ fn same_folder_move_is_silent_and_keeps_cut_available() {
     assert!(app.toast.is_some());
     assert_eq!(fs::read(dest.join("notes")).unwrap(), b"hello");
 }
+
+#[test]
+fn trash_keeps_keyboard_position_across_watcher_and_worker_refreshes() {
+    use aperture_core::settings::ViewMode;
+    for (mode, delta) in [
+        (ViewMode::List, 1),
+        (ViewMode::Icons, 1),
+        (ViewMode::Icons, 3),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = model();
+        app.settings.view_mode = mode;
+        for i in 0..12 {
+            fs::write(dir.path().join(format!("row{i:02}")), []).unwrap();
+        }
+        listing(&mut app, dir.path(), 0);
+        app.move_caret(5, false);
+        app.focus_after_trash();
+        fs::remove_file(dir.path().join("row05")).unwrap();
+        for _ in 0..2 {
+            listing(&mut app, dir.path(), 0);
+            assert_eq!(app.selection.caret, Some(5));
+            assert_eq!(app.selection.anchor, Some(5));
+            assert!(app.visible_selected_paths().is_empty());
+        }
+        app.move_caret(delta, false);
+        assert_eq!(
+            app.visible_selected_paths(),
+            [dir.path().join(format!("row{:02}", 6 + delta))]
+        );
+    }
+}
+
+#[test]
+fn trash_skips_selected_rows_and_handles_filtered_tail_and_empty_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = model();
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt", "other"] {
+        fs::write(dir.path().join(name), []).unwrap();
+    }
+    listing(&mut app, dir.path(), 0);
+    app.set_filter("txt");
+    app.select_single(3);
+    app.move_caret(-1, true);
+    let paths = app.visible_selected_paths();
+    app.focus_after_trash();
+    for path in paths {
+        fs::remove_file(path).unwrap();
+    }
+    listing(&mut app, dir.path(), 0);
+    assert_eq!(app.selection.caret, Some(1));
+    app.move_caret(-1, true);
+    assert_eq!(app.visible_selected_paths().len(), 2);
+    app.focus_after_trash();
+    assert_eq!(app.selection.caret, None);
+    assert_eq!(app.selection.anchor, None);
+}
