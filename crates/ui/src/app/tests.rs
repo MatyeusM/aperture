@@ -381,3 +381,5 @@ fn trash_skips_selected_rows_and_handles_filtered_tail_and_empty_view() {
 }
 
 mod popup;
+
+mod image_tabs;

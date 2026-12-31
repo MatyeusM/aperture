@@ -21,14 +21,13 @@ impl ApertureApp {
             .iter()
             .position(|tab| matches!(&tab.kind, TabKind::Image(p) if p == &path))
         {
-            self.active_tab = pos;
+            self.activate_tab(pos);
             return;
         }
         self.tabs.push(Tab {
-            kind: TabKind::Image(path.clone()),
+            kind: TabKind::Image(path),
         });
-        self.active_tab = self.tabs.len() - 1;
-        self.load_viewer_image(path);
+        self.activate_tab(self.tabs.len() - 1);
     }
 
     pub fn open_archive_tab(&mut self, path: PathBuf) {
@@ -88,9 +87,23 @@ impl ApertureApp {
         if index == 0 || index >= self.tabs.len() {
             return; // the browser tab is not closable
         }
-        self.tabs.remove(index);
-        if self.active_tab >= self.tabs.len() {
-            self.active_tab = self.tabs.len() - 1;
+        let closed = self.tabs.remove(index);
+        if let TabKind::Image(path) = closed.kind
+            && self.viewer_path.as_ref() == Some(&path)
+            // Stepping through images can leave two tabs on the same file.
+            && !self.tabs.iter().any(|tab| matches!(&tab.kind, TabKind::Image(p) if p == &path))
+        {
+            // Release the closed image and reject any late decoder result.
+            self.viewer_path = None;
+            self.viewer_tex = None;
+            self.viewer_size = (0, 0);
+            self.viewer_loading = false;
+            self.viewer_archive = None;
+            self.archive_step_pending = false;
+        }
+        if self.active_tab == index {
+            // The next tab may have inherited the same numeric index.
+            self.activate_tab(index.min(self.tabs.len() - 1));
         } else if self.active_tab > index {
             self.active_tab -= 1;
         }
