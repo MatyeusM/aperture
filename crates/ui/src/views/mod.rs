@@ -32,6 +32,7 @@ impl ApertureApp {
     /// rest. Returns whether anything is still animating (the caller
     /// decides repaint scheduling).
     pub fn paint(&mut self, ui: &mut Ui) -> bool {
+        let menu_action = self.menus.begin(ui.ctx());
         // Busy cursor while a launched program's window is pending
         // (set before widgets paint so hover cursors can override).
         if self.opening.is_some() {
@@ -80,6 +81,12 @@ impl ApertureApp {
             }
         }
 
+        // An editor opened by a menu action must not see the click that
+        // chose the action as an outside click on its first frame.
+        if let Some(action) = menu_action {
+            self.execute_menu_action(action, ui.ctx());
+            ui.ctx().request_repaint();
+        }
         unsettled |= self.paint_popup(ui, rect);
         unsettled |= self.paint_dialog(ui, rect);
         self.paint_toast(ui, rect);

@@ -4,7 +4,7 @@ use aperture_core::settings::ThemeMode;
 use aperture_core::sort::SortKey;
 
 use crate::app::ApertureApp;
-use crate::state::{MenuAction, MenuEntry, Popup};
+use crate::state::{MenuAction, MenuEntry, MenuOrigin, Popup};
 
 impl ApertureApp {
     pub fn sort_menu(&self, pos: eframe::egui::Pos2) -> Popup {
@@ -15,7 +15,7 @@ impl ApertureApp {
             "Ascending"
         };
         Popup {
-            folder_target: None,
+            origin: MenuOrigin::Sort,
             pos,
             items: vec![
                 MenuEntry::checkable(
@@ -49,7 +49,7 @@ impl ApertureApp {
         let mode = self.settings.theme;
         let size = self.settings.icon_size;
         Popup {
-            folder_target: None,
+            origin: MenuOrigin::More,
             pos,
             items: vec![
                 MenuEntry::item("Open terminal here", MenuAction::OpenTerminal(here.clone())),
@@ -80,6 +80,28 @@ impl ApertureApp {
                 MenuEntry::separator(),
                 MenuEntry::item("Keyboard shortcuts", MenuAction::ShowShortcuts),
             ],
+        }
+    }
+
+    pub(crate) fn handle_item_menu(
+        &mut self,
+        vi: usize,
+        resp: &eframe::egui::Response,
+        rect: eframe::egui::Rect,
+    ) {
+        let switch = self.menus.previous_folder(resp).is_some_and(|old| {
+            self.kind_at_visible(vi) == Some(aperture_core::entry::FileKind::Folder)
+                && self.path_at_visible(vi).as_deref() != Some(old)
+        });
+        if !switch && self.menus.context_click(resp).is_none() {
+            return;
+        }
+        let pos = eframe::egui::pos2(rect.min.x + 12.0, rect.max.y);
+        if !self.is_selected_visible(vi) {
+            self.select_single(vi);
+        }
+        if let Some(menu) = self.file_menu(vi, pos) {
+            self.menus.show(menu);
         }
     }
 
@@ -166,7 +188,11 @@ impl ApertureApp {
             ));
         }
         Some(Popup {
-            folder_target: is_dir.then_some(path),
+            origin: if is_dir {
+                MenuOrigin::Folder(path)
+            } else {
+                MenuOrigin::Context
+            },
             pos,
             items,
         })
@@ -174,7 +200,7 @@ impl ApertureApp {
 
     pub fn empty_menu(&self, pos: eframe::egui::Pos2) -> Popup {
         Popup {
-            folder_target: None,
+            origin: MenuOrigin::Context,
             pos,
             items: vec![
                 MenuEntry::item("New Folder", MenuAction::NewFolder),

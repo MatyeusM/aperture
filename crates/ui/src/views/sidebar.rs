@@ -9,7 +9,7 @@ use eframe::egui::{Align2, Color32, Id, Rect, Sense, pos2, vec2};
 use crate::app::ApertureApp;
 use crate::color;
 use crate::shapes;
-use crate::state::{MenuAction, MenuEntry, Popup};
+use crate::state::{MenuAction, MenuEntry, MenuOrigin, Popup};
 use crate::theme::{F_MEDIUM, F_SEMIBOLD, FONT_BASE, FONT_SM, font};
 use crate::views::paint_text;
 
@@ -109,9 +109,9 @@ impl ApertureApp {
                 let place = place.clone();
                 self.execute_menu_action(MenuAction::Navigate(place.path.clone()), ui.ctx());
             }
-            if resp.secondary_clicked() && place.id == "trash" {
-                self.popup = Some(Popup {
-                    folder_target: None,
+            if self.menus.context_click(&resp).is_some() && place.id == "trash" {
+                self.menus.show(Popup {
+                    origin: MenuOrigin::Context,
                     pos: pos2(row.min.x, row.max.y + 2.0),
                     items: vec![
                         MenuEntry {

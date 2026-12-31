@@ -72,7 +72,7 @@ impl ApertureApp {
             self.filter.clear();
             self.path_editing = false;
             self.edit = None;
-            self.popup = None;
+            self.menus.close();
             self.hover_entry = None;
             self.close_preview();
             self.restart_watcher(&path);

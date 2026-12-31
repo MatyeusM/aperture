@@ -130,34 +130,6 @@ impl ApertureApp {
         (vi < self.visible_count()).then_some(vi)
     }
 
-    /// Reuse the browser hit test when the popup's outside widget owns the click.
-    pub(crate) fn folder_menu_at(
-        &self,
-        pos: eframe::egui::Pos2,
-    ) -> Option<(usize, eframe::egui::Pos2)> {
-        let params = self.view_params?;
-        let rect = params.rect;
-        let mode = self.settings.view_mode;
-        let cols = match mode {
-            ViewMode::List => 1,
-            ViewMode::Icons => params.grid_cols.max(1),
-        };
-        let row_h = params.row_h_for(mode);
-        let cell_w = rect.width() / cols as f32;
-        let content_h = self.visible_count().div_ceil(cols) as f32 * row_h;
-        let offset = self
-            .scroll
-            .px
-            .value()
-            .clamp(0.0, (content_h - rect.height()).max(0.0));
-        let vi = self.cell_at(pos, rect, offset, cols, cell_w, row_h)?;
-        let anchor = pos2(
-            rect.min.x + (vi % cols) as f32 * cell_w + 12.0,
-            rect.min.y + (vi / cols + 1) as f32 * row_h - offset,
-        );
-        Some((vi, anchor))
-    }
-
     /// Keep the caret row inside the viewport (keyboard moves).
     pub fn ensure_caret_visible(&mut self) {
         let Some(params) = self.view_params else {

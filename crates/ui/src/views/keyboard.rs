@@ -100,7 +100,7 @@ impl ApertureApp {
         if ctrl && shift && pressed(Key::S) {
             if let Some(params) = self.view_params {
                 let pos = eframe::egui::pos2(params.rect.max.x - 260.0, params.rect.min.y + 48.0);
-                self.popup = Some(self.sort_menu(pos));
+                self.menus.show(self.sort_menu(pos));
             }
             return;
         }
@@ -243,8 +243,8 @@ impl ApertureApp {
             return;
         }
         if pressed(Key::Escape) {
-            if self.popup.is_some() {
-                self.popup = None;
+            if self.menus.current().is_some() {
+                self.menus.close();
             } else if self.preview.is_some() || self.preview_request.is_some() {
                 self.dismiss_preview();
             } else {

@@ -243,14 +243,7 @@ impl ApertureApp {
                 } else if resp.clicked() {
                     self.click_select(vi, modifiers.ctrl, modifiers.shift);
                 }
-                if resp.secondary_clicked() {
-                    if !self.is_selected_visible(vi) {
-                        self.select_single(vi);
-                    }
-                    if let Some(popup) = self.file_menu(vi, pos2(cell.min.x + 12.0, cell.max.y)) {
-                        self.popup = Some(popup);
-                    }
-                }
+                self.handle_item_menu(vi, &resp, cell);
             }
         }
 

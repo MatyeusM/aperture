@@ -11,7 +11,7 @@ use aperture_core::settings::ThemeMode;
 use crate::app::ApertureApp;
 use crate::shapes;
 use crate::state::MenuAction;
-use crate::state::{MenuEntry, Popup};
+use crate::state::{MenuEntry, MenuOrigin, Popup};
 use crate::theme::{FONT_BASE, font};
 use crate::views::paint_text;
 
@@ -160,10 +160,10 @@ impl ApertureApp {
             false,
             true,
         );
-        if resp.clicked() {
+        if self.menus.button_clicked(&resp, MenuOrigin::Theme) {
             let mode = self.settings.theme;
-            self.popup = Some(Popup {
-                folder_target: None,
+            self.menus.show(Popup {
+                origin: MenuOrigin::Theme,
                 pos: pos2(btn.min.x - 120.0, btn.min.y - 128.0),
                 items: vec![
                     MenuEntry::checkable(

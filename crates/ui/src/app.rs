@@ -18,7 +18,7 @@ use eframe::egui::{self, Context, Rect, TextureHandle, Ui, Vec2};
 use crate::anim::{Animated, AnimatedRect, HoverFades};
 use crate::icons::IconCache;
 use crate::state::{
-    ActiveOp, Dialog, InlineEdit, Listing, Popup, Scroll, Selection, Tab, Toast, ViewerArchive,
+    ActiveOp, Dialog, InlineEdit, Listing, Scroll, Selection, Tab, Toast, ViewerArchive,
 };
 use crate::theme::Tokens;
 use crate::worker::{ScanEvent, TaskEvent};
@@ -26,6 +26,7 @@ use crate::worker::{ScanEvent, TaskEvent};
 mod actions;
 mod events;
 mod instance;
+pub(crate) mod menus;
 mod navigation;
 mod open;
 mod selection;
@@ -109,7 +110,7 @@ pub struct ApertureApp {
     pub path_focus_pending: bool,
     pub path_text: String,
     pub edit: Option<InlineEdit>,
-    pub popup: Option<Popup>,
+    pub(crate) menus: menus::MenuController,
     pub dialog: Option<Dialog>,
     pub dialog_text: String,
     pub toast: Option<Toast>,

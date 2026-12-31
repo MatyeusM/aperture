@@ -58,16 +58,11 @@ impl ApertureApp {
         // Empty-area right-click menu (registered first; rows win on
         // their own rects).
         let empty_resp = child_ui.interact(rect, Id::unique("list-empty"), Sense::CLICK);
-        if empty_resp.secondary_clicked()
+        if let Some(pos) = self.menus.context_click(&empty_resp)
+            && pos.y >= rect.top() + content_h - offset
             && !matches!(&self.edit, Some(edit) if matches!(edit.kind, EditKind::NewFolder | EditKind::NewFile))
         {
-            self.popup = Some(self.empty_menu(pos2(rect.min.x + 12.0, rect.min.y + 12.0)));
-            // Anchor at the pointer when available.
-            if let Some(pos) = ui.ctx().input(|i| i.pointer.latest_pos())
-                && let Some(popup) = &mut self.popup
-            {
-                popup.pos = pos;
-            }
+            self.menus.show(self.empty_menu(pos));
         }
 
         let caret = self.selection.caret;
@@ -253,14 +248,7 @@ impl ApertureApp {
                 self.click_select(vi, modifiers.ctrl, modifiers.shift);
                 self.scroll.target_row = (self.scroll.px.value() / row_h).round() as i32;
             }
-            if resp.secondary_clicked() {
-                if !self.is_selected_visible(vi) {
-                    self.select_single(vi);
-                }
-                if let Some(popup) = self.file_menu(vi, pos2(row.min.x + 12.0, row.max.y)) {
-                    self.popup = Some(popup);
-                }
-            }
+            self.handle_item_menu(vi, &resp, row);
         }
 
         self.update_hover_preview(ui.max_rect(), hovered_entry, caret_entry);

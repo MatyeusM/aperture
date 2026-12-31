@@ -12,7 +12,7 @@ mod scroll;
 
 pub use menus::{
     ActiveOp, ConfirmAction, Dialog, DragState, EditKind, HoverPreview, InlineEdit, MenuAction,
-    MenuEntry, OpeningState, Popup, TextDialogKind, Toast, ViewerArchive,
+    MenuEntry, MenuOrigin, OpeningState, Popup, TextDialogKind, Toast, ViewerArchive,
 };
 pub use scroll::{Scroll, Selection};
 

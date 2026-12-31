@@ -137,7 +137,7 @@ impl ApertureApp {
             path_focus_pending: false,
             path_text: String::new(),
             edit: None,
-            popup: None,
+            menus: Default::default(),
             dialog: None,
             dialog_text: String::new(),
             toast: None,

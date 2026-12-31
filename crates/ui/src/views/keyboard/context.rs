@@ -15,7 +15,7 @@ impl ApertureApp {
             .map(|rect| eframe::egui::pos2(rect.min.x + 12.0, rect.max.y))
             .unwrap_or_else(|| eframe::egui::Pos2::ZERO);
         if let Some(popup) = self.file_menu(caret, pos) {
-            self.popup = Some(popup);
+            self.menus.show(popup);
         }
     }
 

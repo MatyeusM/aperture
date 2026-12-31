@@ -9,7 +9,7 @@ use aperture_core::settings::ViewMode;
 
 use crate::app::ApertureApp;
 use crate::shapes;
-use crate::state::{MenuAction, MenuEntry, Popup};
+use crate::state::{MenuAction, MenuEntry, MenuOrigin, Popup};
 use crate::theme::{F_MEDIUM, F_SEMIBOLD, FONT_BASE, FONT_XL, font};
 use crate::views::{child, paint_text};
 
@@ -113,28 +113,26 @@ impl ApertureApp {
         }
 
         let sort_rect = Rect::from_center_size(pos2(x + btn / 2.0, cy), vec2(btn, btn));
-        if self
-            .icon_button(ui, sort_rect, "sort", "Sort", 18.0, p.text, false, true)
-            .clicked()
-        {
-            self.popup = Some(self.sort_menu(pos2(sort_rect.min.x, sort_rect.max.y + 2.0)));
+        let response = self.icon_button(ui, sort_rect, "sort", "Sort", 18.0, p.text, false, true);
+        if self.menus.button_clicked(&response, MenuOrigin::Sort) {
+            self.menus
+                .show(self.sort_menu(pos2(sort_rect.min.x, sort_rect.max.y + 2.0)));
         }
         x += btn + 12.0;
         let more_rect = Rect::from_center_size(pos2(x + btn / 2.0, cy), vec2(btn, btn));
-        if self
-            .icon_button(
-                ui,
-                more_rect,
-                "dots-vertical",
-                "More",
-                18.0,
-                p.text,
-                false,
-                true,
-            )
-            .clicked()
-        {
-            self.popup = Some(self.more_menu(pos2(more_rect.min.x, more_rect.max.y + 2.0)));
+        let response = self.icon_button(
+            ui,
+            more_rect,
+            "dots-vertical",
+            "More",
+            18.0,
+            p.text,
+            false,
+            true,
+        );
+        if self.menus.button_clicked(&response, MenuOrigin::More) {
+            self.menus
+                .show(self.more_menu(pos2(more_rect.min.x, more_rect.max.y + 2.0)));
         }
         false
     }
@@ -252,10 +250,10 @@ impl ApertureApp {
                     self.execute_menu_action(MenuAction::Navigate(path), ui.ctx());
                 }
             }
-            if resp.secondary_clicked() && !crumb.path.as_os_str().is_empty() {
+            if self.menus.context_click(&resp).is_some() && !crumb.path.as_os_str().is_empty() {
                 let path = crumb.path.clone();
-                self.popup = Some(Popup {
-                    folder_target: None,
+                self.menus.show(Popup {
+                    origin: MenuOrigin::Context,
                     pos: pos2(btn.min.x, btn.max.y + 2.0),
                     items: vec![
                         MenuEntry::item("Copy path", MenuAction::CopyPath(path.clone())),

@@ -225,11 +225,20 @@ pub struct HoverPreview {
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
+/// Which control can toggle the menu or transfer it with a primary click.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuOrigin {
+    Context,
+    Folder(PathBuf),
+    Sort,
+    More,
+    Theme,
+}
+
 /// A popup menu anchored at a screen position.
 #[derive(Debug, Clone)]
 pub struct Popup {
-    /// Only folder menus can be transferred by a primary click.
-    pub folder_target: Option<PathBuf>,
+    pub origin: MenuOrigin,
     pub pos: Pos2,
     pub items: Vec<MenuEntry>,
 }
