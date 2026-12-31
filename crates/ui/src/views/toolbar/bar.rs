@@ -255,6 +255,7 @@ impl ApertureApp {
             if resp.secondary_clicked() && !crumb.path.as_os_str().is_empty() {
                 let path = crumb.path.clone();
                 self.popup = Some(Popup {
+                    folder_target: None,
                     pos: pos2(btn.min.x, btn.max.y + 2.0),
                     items: vec![
                         MenuEntry::item("Copy path", MenuAction::CopyPath(path.clone())),

@@ -111,6 +111,7 @@ impl ApertureApp {
             }
             if resp.secondary_clicked() && place.id == "trash" {
                 self.popup = Some(Popup {
+                    folder_target: None,
                     pos: pos2(row.min.x, row.max.y + 2.0),
                     items: vec![
                         MenuEntry {

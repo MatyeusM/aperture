@@ -15,6 +15,7 @@ impl ApertureApp {
             "Ascending"
         };
         Popup {
+            folder_target: None,
             pos,
             items: vec![
                 MenuEntry::checkable(
@@ -48,6 +49,7 @@ impl ApertureApp {
         let mode = self.settings.theme;
         let size = self.settings.icon_size;
         Popup {
+            folder_target: None,
             pos,
             items: vec![
                 MenuEntry::item("Open terminal here", MenuAction::OpenTerminal(here.clone())),
@@ -160,14 +162,19 @@ impl ApertureApp {
         if !is_multi {
             items.push(MenuEntry::item(
                 "Properties",
-                MenuAction::ShowProperties(path),
+                MenuAction::ShowProperties(path.clone()),
             ));
         }
-        Some(Popup { pos, items })
+        Some(Popup {
+            folder_target: is_dir.then_some(path),
+            pos,
+            items,
+        })
     }
 
     pub fn empty_menu(&self, pos: eframe::egui::Pos2) -> Popup {
         Popup {
+            folder_target: None,
             pos,
             items: vec![
                 MenuEntry::item("New Folder", MenuAction::NewFolder),

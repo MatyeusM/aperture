@@ -10,7 +10,7 @@ use crate::views::paint_text;
 
 impl ApertureApp {
     pub fn paint_popup(&mut self, ui: &mut eframe::egui::Ui, window: Rect) -> bool {
-        let Some(popup) = self.popup.clone() else {
+        let Some(mut popup) = self.popup.as_ref() else {
             return false;
         };
         let ctx = ui.ctx().clone();
@@ -21,36 +21,63 @@ impl ApertureApp {
         let p = self.tokens.palette;
         let item_font = font(FONT_BASE, F_MEDIUM);
         let painter = ui.painter();
-        let label_w = popup
-            .items
-            .iter()
-            .map(|item| shapes::text_width(painter, &item.label, &item_font))
-            .fold(0.0f32, f32::max);
-        let width = (label_w + 48.0).clamp(220.0, 340.0);
-        let height: f32 = popup
-            .items
-            .iter()
-            .map(|item| if item.is_separator() { 9.0 } else { 30.0 })
-            .sum::<f32>()
-            + 2.0;
-        let clamped_x = popup
-            .pos
-            .x
-            .min(window.max.x - width - 4.0)
-            .max(window.min.x + 4.0);
-        let clamped_y = popup
-            .pos
-            .y
-            .min(window.max.y - height - 4.0)
-            .max(window.min.y + 4.0);
-        let menu_rect = Rect::from_min_size(pos2(clamped_x, clamped_y), vec2(width, height));
+        let bounds = |popup: &crate::state::Popup| {
+            let label_w = popup
+                .items
+                .iter()
+                .map(|item| shapes::text_width(painter, &item.label, &item_font))
+                .fold(0.0f32, f32::max);
+            let width = (label_w + 48.0).clamp(220.0, 340.0);
+            let height: f32 = popup
+                .items
+                .iter()
+                .map(|item| if item.is_separator() { 9.0 } else { 30.0 })
+                .sum::<f32>()
+                + 2.0;
+            let clamped_x = popup
+                .pos
+                .x
+                .min(window.max.x - width - 4.0)
+                .max(window.min.x + 4.0);
+            let clamped_y = popup
+                .pos
+                .y
+                .min(window.max.y - height - 4.0)
+                .max(window.min.y + 4.0);
+            Rect::from_min_size(pos2(clamped_x, clamped_y), vec2(width, height))
+        };
+        let mut menu_rect = bounds(popup);
 
         // Outside click closes (the menu itself is in the foreground
         // layer, so its clicks win on its own rect).
         let outside = ui.interact(window, Id::unique("popup-outside"), Sense::CLICK);
-        if outside.clicked() {
-            self.popup = None;
-            return false;
+        if (outside.clicked() || outside.secondary_clicked())
+            && let Some(pos) = outside.interact_pointer_pos()
+            && !menu_rect.contains(pos)
+        {
+            let replacement = popup.folder_target.as_ref().and_then(|old| {
+                let (vi, anchor) = self.folder_menu_at(pos)?;
+                (self.is_browser_active()
+                    && self.kind_at_visible(vi) == Some(aperture_core::entry::FileKind::Folder)
+                    && self.path_at_visible(vi).as_ref() != Some(old))
+                .then_some((vi, anchor))
+            });
+            let Some((vi, anchor)) = replacement else {
+                self.popup = None;
+                return false;
+            };
+            if !self.is_selected_visible(vi) {
+                self.select_single(vi);
+            }
+            self.popup = self.file_menu(vi, anchor);
+            let Some(next) = self.popup.as_ref() else {
+                return false;
+            };
+            // Paint and register the replacement in this frame, before the
+            // next press can hit a stale row or the browser underneath.
+            popup = next;
+            menu_rect = bounds(popup);
+            ctx.request_repaint();
         }
 
         let mut chosen: Option<usize> = None;

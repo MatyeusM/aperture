@@ -379,3 +379,97 @@ fn trash_skips_selected_rows_and_handles_filtered_tail_and_empty_view() {
     assert_eq!(app.selection.caret, None);
     assert_eq!(app.selection.anchor, None);
 }
+
+#[test]
+fn folder_popup_switches_in_one_click_in_both_views() {
+    use aperture_core::settings::ViewMode;
+    use egui::{Event, PointerButton, pos2};
+    let root = tempfile::tempdir().unwrap();
+    for name in ["a", "b"] {
+        fs::create_dir(root.path().join(name)).unwrap();
+    }
+    for mode in [ViewMode::List, ViewMode::Icons] {
+        let mut app = model();
+        listing(&mut app, root.path(), 0);
+        app.settings.view_mode = mode;
+        let window = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 640.0));
+        let ctx = Context::default();
+        crate::fonts::install(&ctx);
+        let frame = |app: &mut ApertureApp, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(window),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.paint(ui);
+            });
+            out.textures_delta.clear();
+        };
+        let click = |app: &mut ApertureApp, pos, button| {
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+        };
+        frame(&mut app, vec![]);
+        let view = app.view_params.unwrap();
+        let first = view.rect.min + Vec2::new(30., 12.);
+        let second = match mode {
+            ViewMode::List => pos2(view.rect.right() - 70., first.y + view.list_row_h),
+            ViewMode::Icons => first + Vec2::new(view.rect.width() / view.grid_cols as f32, 0.),
+        };
+        click(&mut app, first, PointerButton::Secondary);
+        assert_eq!(
+            app.popup.as_ref().unwrap().folder_target,
+            app.path_at_visible(0)
+        );
+        frame(&mut app, vec![]);
+        click(&mut app, second, PointerButton::Primary);
+        assert!(app.is_selected_visible(1));
+        assert_eq!(
+            app.popup.as_ref().unwrap().folder_target,
+            app.path_at_visible(1)
+        );
+        frame(&mut app, vec![]);
+        click(&mut app, first, PointerButton::Secondary);
+        assert!(app.is_selected_visible(0));
+        assert_eq!(
+            app.popup.as_ref().unwrap().folder_target,
+            app.path_at_visible(0)
+        );
+        frame(&mut app, vec![]);
+        click(
+            &mut app,
+            view.rect.max - Vec2::splat(15.),
+            PointerButton::Primary,
+        );
+        assert!(app.popup.is_none());
+        frame(&mut app, vec![]);
+        click(&mut app, first, PointerButton::Secondary);
+        frame(&mut app, vec![]);
+        click(&mut app, second, PointerButton::Primary);
+        // No idle frame between switching and using the new menu.
+        let menu = app.popup.as_ref().unwrap();
+        let copy_y = menu
+            .items
+            .iter()
+            .take_while(|item| item.label != "Copy")
+            .map(|item| if item.is_separator() { 9. } else { 30. })
+            .sum::<f32>();
+        let copy = menu.pos + Vec2::new(30., copy_y + 15.);
+        click(&mut app, copy, PointerButton::Primary);
+        assert_eq!(app.clipboard, [root.path().join("b")]);
+        assert!(app.popup.is_none());
+    }
+}

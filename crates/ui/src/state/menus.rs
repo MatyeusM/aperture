@@ -228,6 +228,8 @@ pub struct HoverPreview {
 /// A popup menu anchored at a screen position.
 #[derive(Debug, Clone)]
 pub struct Popup {
+    /// Only folder menus can be transferred by a primary click.
+    pub folder_target: Option<PathBuf>,
     pub pos: Pos2,
     pub items: Vec<MenuEntry>,
 }

@@ -163,6 +163,7 @@ impl ApertureApp {
         if resp.clicked() {
             let mode = self.settings.theme;
             self.popup = Some(Popup {
+                folder_target: None,
                 pos: pos2(btn.min.x - 120.0, btn.min.y - 128.0),
                 items: vec![
                     MenuEntry::checkable(
